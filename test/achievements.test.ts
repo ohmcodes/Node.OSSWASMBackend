@@ -75,6 +75,27 @@ describe("publishing", () => {
   });
 });
 
+describe("rarity", () => {
+  it("is the percentage of the game's players who unlocked it", async () => {
+    await publish();
+    const hdr = await server();
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = await app.inject({ method: "POST", url: "/v1/auth/guest", payload: { deviceId: `device-rarity-${i}-0123456789` } });
+      ids.push((r.json() as { player: { id: string } }).player.id);
+    }
+    for (const id of ids) {
+      await app.inject({ method: "POST", url: "/v1/games/mygame/stats", headers: hdr, payload: { playerId: id, stat: "wins", delta: 1 } });
+    }
+    await app.inject({ method: "POST", url: "/v1/games/mygame/stats", headers: hdr, payload: { playerId: ids[0], stat: "kills", delta: 1 } });
+    const list = (await app.inject({ method: "GET", url: "/v1/games/mygame/achievements" })).json();
+    expect(list.players).toBe(4);
+    const by = Object.fromEntries(list.achievements.map((a: { id: string; rarity: number }) => [a.id, a.rarity]));
+    expect(by.first_blood).toBe(25);
+    expect(by.veteran).toBe(0);
+  });
+});
+
 describe("awarding", () => {
   it("unlocks from stats, evaluating conditions generically", async () => {
     await publish();

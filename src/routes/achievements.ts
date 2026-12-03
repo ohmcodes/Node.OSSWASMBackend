@@ -113,6 +113,12 @@ export default async function achievementRoutes(app: FastifyInstance) {
     ON CONFLICT (game_id, player_id, stat) DO UPDATE SET value = excluded.value`);
   const getUnlocked = db.prepare("SELECT achievement_id, unlocked_at FROM player_achievements WHERE game_id = ? AND player_id = ?");
   const insertUnlock = db.prepare("INSERT OR IGNORE INTO player_achievements (game_id, player_id, achievement_id, unlocked_at) VALUES (?, ?, ?, ?)");
+  // Rarity = share of this game's players (anyone with a stat or an unlock) who unlocked it.
+  const countPlayers = db.prepare(`
+    SELECT COUNT(*) AS n FROM (
+      SELECT player_id FROM player_stats WHERE game_id = ?
+      UNION SELECT player_id FROM player_achievements WHERE game_id = ?)`);
+  const countUnlocks = db.prepare("SELECT achievement_id AS id, COUNT(*) AS n FROM player_achievements WHERE game_id = ? GROUP BY achievement_id");
   const serverRow = db.prepare("SELECT token_hash, game_id FROM servers WHERE id = ?");
 
   const statsOf = (gameId: string, playerId: string) => {
@@ -121,7 +127,7 @@ export default async function achievementRoutes(app: FastifyInstance) {
     return map;
   };
 
-  const shape = (r: DefRow, unlockedAt: number | undefined, stats: Map<string, number> | undefined) => {
+  const shape = (r: DefRow, unlockedAt: number | undefined, stats: Map<string, number> | undefined, rarity: number) => {
     const secret = r.hidden === 1 && unlockedAt === undefined;
     const condition = JSON.parse(r.condition) as Condition;
     return {
@@ -134,6 +140,7 @@ export default async function achievementRoutes(app: FastifyInstance) {
       unlocked: unlockedAt !== undefined,
       unlockedAt: unlockedAt ?? null,
       progress: stats && !secret ? progressOf(condition, stats) : null,
+      rarity,
     };
   };
 
@@ -259,9 +266,13 @@ export default async function achievementRoutes(app: FastifyInstance) {
         stats = statsOf(gameId, playerId);
       }
       const rows = listDefs.all(gameId) as unknown as DefRow[];
-      const achievements = rows.map((r) => shape(r, unlocked.get(r.id), stats));
+      const players = (countPlayers.get(gameId, gameId) as { n: number }).n;
+      const counts = new Map((countUnlocks.all(gameId) as { id: string; n: number }[]).map((r) => [r.id, r.n]));
+      const rarityOf = (id: string) => (players > 0 ? Math.min(100, Math.round(((counts.get(id) ?? 0) / players) * 1000) / 10) : 0);
+      const achievements = rows.map((r) => shape(r, unlocked.get(r.id), stats, rarityOf(r.id)));
       return {
         gameId,
+        players,
         achievements,
         unlockedCount: achievements.filter((a) => a.unlocked).length,
         pointsEarned: achievements.filter((a) => a.unlocked).reduce((n, a) => n + a.points, 0),
