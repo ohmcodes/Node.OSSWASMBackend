@@ -29,6 +29,7 @@ npm run dev        # http://localhost:3000, dev defaults: random JWT secret, ser
 |---|---|---|
 | `JWT_SECRET` | random (dev only) | **Required in production.** Signs player tokens and join tickets. |
 | `SERVER_KEYS` | `dev-server-key` (dev only) | **Required in production.** Comma-separated keys dedicated servers use to register. |
+| `DEV_KEYS` | `dev-dev-key` (dev only) | Keys that may **publish a game's achievement list** (`x-dev-key`). Needed only for achievements. |
 | `ALLOWED_ORIGINS` | itch.io, `*.itch.zone`, `*.hwcdn.net`, localhost | Comma-separated, `*` wildcard. Add your own site if you host the web build elsewhere. |
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | |
 | `DATABASE_PATH` | `./data/osswasm.db` (`/data/osswasm.db` in Docker) | SQLite file. |
@@ -40,6 +41,10 @@ npm run dev        # http://localhost:3000, dev defaults: random JWT secret, ser
 | `ITCH_CLIENT_ID` | empty = off | itch.io OAuth app client id (public; PKCE, no secret). Turns on `/v1/auth/itch/*`. |
 | `PUBLIC_URL` | `http://localhost:<PORT>` | Public https address of this backend. The itch.io redirect URI is `<PUBLIC_URL>/v1/auth/itch/callback` (or set `ITCH_REDIRECT_URI`). |
 | `ITCH_LOGIN_TTL_SECONDS` | `600` | How long a started itch.io login may take. |
+| `RELAY_ENABLED` | `true` | Serve the WebSocket→UDP relay at `wss://<backend>/udp?to=<ip>:<port>` for browser clients (see below). |
+| `RELAY_MAX_PER_IP` / `RELAY_MAX_TOTAL` | `8` / `2000` | Open relay connections per client IP / in total. |
+| `RELAY_MAX_PPS` | `1000` | Datagrams per second one connection may send before it is closed. |
+| `RELAY_ALLOW` | empty | Extra IPv4 networks (CIDR, comma-separated) the relay may reach besides registered servers. Leave empty. |
 | `MAX_SAVE_BYTES` | `1048576` | Max size of one save slot. |
 | `RATE_LIMIT_PER_MINUTE` | `300` | Per IP. |
 | `LOG_LEVEL` | `info` | |
@@ -79,6 +84,15 @@ Auth headers: players send `Authorization: Bearer <token>`; dedicated servers se
 | GET | `/v1/leaderboards/:board?limit=10&offset=0` | – | → `{board, total, entries:[{rank, playerId, displayName, score, updatedAt}]}` |
 | GET | `/v1/leaderboards/:board/players/:playerId` | – | → entry |
 
+### Achievements (per game, data-driven; guide 08)
+Entries of `SERVER_KEYS` / `DEV_KEYS` may be `gameId@key` (no `@` = game `default`). A server learns its game from the key it registered with.
+| Call | Auth | Notes |
+|---|---|---|
+| `PUT /v1/games/:gameId/achievements` | `x-dev-key` of that game | Body `{achievements:[{id,title,description?,icon?,hidden?,points?,condition?}]}`. Replaces the list. Conditions: `{"type":"unlock"}`, `{"type":"stat_gte","stat","value"}`, `{"type":"all_of"|"any_of","of":[...]}` (depth 4, 16 nodes). Returns `{count, stats}`. |
+| `GET /v1/games/:gameId/achievements` | optional player token | Definitions; with a token also `unlocked` + `progress`. Hidden ones are masked until unlocked. |
+| `POST /v1/games/:gameId/stats` | `x-server-id` + `x-server-token` (server of that game) | `{playerId, stat, delta \| value}`. Rejects stats the list doesn't use. Returns `{stat, value, unlocked:[ids]}`. |
+| `POST /v1/games/:gameId/achievements/:id/unlock` | server, as above | `{playerId}`. Rejects ids not in the list. Idempotent. |
+
 ### Cloud saves (`:slot` = `[A-Za-z0-9_.-]{1,64}`)
 | Method | Path | Auth | Body → Response |
 |---|---|---|---|
@@ -92,3 +106,19 @@ Auth headers: players send `Authorization: Bearer <token>`; dedicated servers se
 
 ## License
 MIT
+
+## Web relay (`/udp`)
+
+Browsers can't send UDP, so the web build sends each game packet as one binary WebSocket message to
+`wss://<backend>/udp?to=<ipv4>:<port>`; the backend forwards it as UDP to the dedicated server and sends every UDP
+reply back. It is wire-compatible with the engine's `ws_relay.py`, so the game needs only
+`-WebRelay=<backend host>:443` (Wasm Page Args). Rules:
+
+- The destination must be an IPv4 `host:port` that a **currently registered** server lists as its `connectUrl`
+  (a host name in `connectUrl` is resolved; a server that stops heartbeating is refused). Anything else gets 403.
+- Browsers must come from an `ALLOWED_ORIGINS` origin (itch.io and localhost by default); clients without an
+  `Origin` header (non-browsers) are allowed.
+- Limits: 8 connections per client IP, 2000 total, 1000 datagrams/s and 8 KB per message per connection, idle
+  connections close after 5 minutes. `GET /health` shows `relay.connections`.
+- Not provided (engine relay only): `/beacon` (LAN discovery) and `/tcp`.
+- The reverse proxy must pass WebSocket upgrades (Nginx Proxy Manager: **Websockets Support** on; Cloudflare Tunnel: on by default).

@@ -11,6 +11,8 @@ export interface Config {
   playerTokenTtl: number;
   /** Keys a dedicated server must send (x-server-key) to register. */
   serverKeys: string[];
+  /** Keys that may publish a game's achievement list (x-dev-key). Entries are "gameId@key" or just "key" (game "default"). */
+  devKeys: string[];
   /** A server disappears from the list when it hasn't sent a heartbeat for this many seconds. */
   serverTtl: number;
   /** Lifetime of a join ticket, in seconds. */
@@ -34,6 +36,26 @@ export interface Config {
   itchApiUrl: string;
   /** How long a started itch.io login may take, in seconds. */
   itchLoginTtl: number;
+  /** Serve the WebSocket-to-UDP relay (/udp) that lets browser clients reach dedicated servers. */
+  relayEnabled: boolean;
+  /** Open relay connections allowed per client IP, and in total. */
+  relayMaxPerIp: number;
+  relayMaxTotal: number;
+  /** Datagrams per second one relay connection may send before it is closed. */
+  relayMaxPps: number;
+  /** Extra IPv4 networks (CIDR) the relay may reach besides the registered servers. Normally empty. */
+  relayAllow: string[];
+}
+
+export const DEFAULT_GAME_ID = "default";
+
+/** "mygame@secret" -> { gameId: "mygame", key: "secret" }; "secret" -> game "default". */
+export function splitKey(entry: string): { gameId: string; key: string } {
+  const at = entry.indexOf("@");
+  if (at > 0 && /^[A-Za-z0-9_.-]{1,64}$/.test(entry.slice(0, at))) {
+    return { gameId: entry.slice(0, at), key: entry.slice(at + 1) };
+  }
+  return { gameId: DEFAULT_GAME_ID, key: entry };
 }
 
 export const DEFAULT_ALLOWED_ORIGINS = [
@@ -78,7 +100,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     warnings.push('SERVER_KEYS not set: dedicated servers can register with "dev-server-key".');
   }
 
+  let devKeys = list(env.DEV_KEYS) ?? [];
+  if (devKeys.length === 0 && !production) {
+    devKeys = ["dev-dev-key"];
+    warnings.push('DEV_KEYS not set: achievements can be published with "dev-dev-key".');
+  }
+
   const config: Config = {
+    devKeys,
     host: env.HOST ?? "0.0.0.0",
     port: int(env.PORT, 3000),
     production,
@@ -99,6 +128,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     itchAuthorizeUrl: env.ITCH_AUTHORIZE_URL ?? "https://itch.io/user/oauth",
     itchApiUrl: (env.ITCH_API_URL ?? "https://api.itch.io").replace(/\/+$/, ""),
     itchLoginTtl: int(env.ITCH_LOGIN_TTL_SECONDS, 600),
+    relayEnabled: bool(env.RELAY_ENABLED, true),
+    relayMaxPerIp: int(env.RELAY_MAX_PER_IP, 8),
+    relayMaxTotal: int(env.RELAY_MAX_TOTAL, 2000),
+    relayMaxPps: int(env.RELAY_MAX_PPS, 1000),
+    relayAllow: list(env.RELAY_ALLOW) ?? [],
     ...overrides,
   };
   if (!overrides.publicUrl) {

@@ -9,6 +9,7 @@ import {
   serverTokenHeader,
   sha256,
 } from "../auth.js";
+import { splitKey } from "../config.js";
 import { now } from "../db.js";
 
 interface ServerRow {
@@ -26,6 +27,7 @@ interface ServerRow {
   metadata: string;
   created_at: number;
   last_heartbeat: number;
+  game_id: string;
 }
 
 export function toPublicServer(row: ServerRow) {
@@ -93,8 +95,8 @@ export default async function serverRoutes(app: FastifyInstance) {
   const getServer = db.prepare("SELECT * FROM servers WHERE id = ?");
   const insertServer = db.prepare(`
     INSERT INTO servers (id, token_hash, name, region, map, mode, version, connect_url,
-                         max_players, players, state, metadata, created_at, last_heartbeat)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+                         max_players, players, state, metadata, created_at, last_heartbeat, game_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const deleteServer = db.prepare("DELETE FROM servers WHERE id = ?");
   const deleteExpired = db.prepare("DELETE FROM servers WHERE last_heartbeat < ?");
   const deleteUsedTickets = db.prepare("DELETE FROM used_tickets WHERE expires_at < ?");
@@ -142,7 +144,9 @@ export default async function serverRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const key = serverKeyHeader(request);
-      if (!key || !config.serverKeys.some((k) => safeEqual(k, key))) {
+      // Entries may be "gameId@key"; the server sends either the full entry or only the key part.
+      const entry = key ? config.serverKeys.find((k) => safeEqual(k, key) || safeEqual(splitKey(k).key, key)) : undefined;
+      if (!key || !entry) {
         return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-server-key." });
       }
       const b = request.body;
@@ -152,6 +156,7 @@ export default async function serverRoutes(app: FastifyInstance) {
       insertServer.run(
         id, sha256(token), b.name, b.region ?? "default", b.map ?? "", b.mode ?? "", b.version,
         b.connectUrl, b.maxPlayers, b.players ?? 0, b.state ?? "open", metadataJson(b.metadata), t, t,
+        splitKey(entry).gameId,
       );
       request.log.info({ serverId: id, name: b.name, connectUrl: b.connectUrl }, "server registered");
       return reply.code(201).send({

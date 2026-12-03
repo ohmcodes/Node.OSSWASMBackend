@@ -11,6 +11,7 @@ services:
     environment:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       SERVER_KEYS: ${SERVER_KEYS:?set SERVER_KEYS}
+      DEV_KEYS: ${DEV_KEYS:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       TRUST_PROXY: ${TRUST_PROXY:-true}
       CLIENT_SCORE_SUBMIT: ${CLIENT_SCORE_SUBMIT:-true}
@@ -18,6 +19,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PUBLIC_URL: ${PUBLIC_URL:-}
       ITCH_CLIENT_ID: ${ITCH_CLIENT_ID:-}
+      RELAY_ENABLED: ${RELAY_ENABLED:-true}
       ITCH_REDIRECT_URI: ${ITCH_REDIRECT_URI:-}
     volumes:
       - osswasm-data:/data

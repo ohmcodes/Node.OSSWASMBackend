@@ -134,6 +134,13 @@ Use this if you already run NPM or prefer opening ports. Forward ports **80 and 
 
 Keep `TRUST_PROXY=true` with either option so rate limiting sees real player IPs.
 
+**Browser players also use this address for the game traffic.** The backend contains the web relay
+(`wss://api.yourdomain.com/udp`, `RELAY_ENABLED=true` by default), so one https name serves the API and the relay.
+It needs the proxy to pass WebSocket upgrades (NPM: *Websockets Support*, already ticked above). In the web build's
+Page Args add `-WebRelay=api.yourdomain.com:443` (guide 04, section 4). The relay only forwards to servers that are
+registered with this backend, and the backend (inside Docker) must be able to reach the server's registered
+`host:port` over UDP: register the server's LAN or public address, not `127.0.0.1`.
+
 ## 5. Check it works
 
 From any machine outside your network (phone on mobile data works):

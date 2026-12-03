@@ -55,6 +55,37 @@ CREATE TABLE IF NOT EXISTS scores (
 );
 CREATE INDEX IF NOT EXISTS scores_rank ON scores(board, score DESC, updated_at ASC);
 
+-- Achievements are data: the game publishes its list, the backend evaluates the conditions generically.
+CREATE TABLE IF NOT EXISTS achievement_defs (
+  game_id      TEXT NOT NULL,
+  id           TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  description  TEXT NOT NULL,
+  icon         TEXT NOT NULL DEFAULT '',
+  hidden       INTEGER NOT NULL DEFAULT 0,
+  points       INTEGER NOT NULL DEFAULT 0,
+  condition    TEXT NOT NULL,
+  sort         INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (game_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS player_stats (
+  game_id    TEXT NOT NULL,
+  player_id  TEXT NOT NULL REFERENCES players(id),
+  stat       TEXT NOT NULL,
+  value      REAL NOT NULL,
+  PRIMARY KEY (game_id, player_id, stat)
+);
+
+CREATE TABLE IF NOT EXISTS player_achievements (
+  game_id         TEXT NOT NULL,
+  player_id       TEXT NOT NULL REFERENCES players(id),
+  achievement_id  TEXT NOT NULL,
+  unlocked_at     INTEGER NOT NULL,
+  PRIMARY KEY (game_id, player_id, achievement_id)
+);
+
 CREATE TABLE IF NOT EXISTS saves (
   player_id   TEXT NOT NULL REFERENCES players(id),
   slot        TEXT NOT NULL,
@@ -69,6 +100,11 @@ export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   db.exec(SCHEMA);
+  // Databases created before achievements existed: servers learn their game from the key they registered with.
+  const cols = db.prepare("PRAGMA table_info(servers)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "game_id")) {
+    db.exec("ALTER TABLE servers ADD COLUMN game_id TEXT NOT NULL DEFAULT 'default'");
+  }
   return db;
 }
 

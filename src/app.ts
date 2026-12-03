@@ -5,7 +5,9 @@ import Fastify, { type FastifyServerOptions } from "fastify";
 import type { Config } from "./config.js";
 import { originMatcher } from "./cors.js";
 import { type Db, openDb } from "./db.js";
+import achievementRoutes from "./routes/achievements.js";
 import authRoutes from "./routes/auth.js";
+import relayPlugin from "./relay.js";
 import itchRoutes from "./routes/itch.js";
 import leaderboardRoutes from "./routes/leaderboards.js";
 import saveRoutes from "./routes/saves.js";
@@ -25,6 +27,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   const db = openDb(config.databasePath);
   app.decorate("db", db);
   app.decorate("config", config);
+  app.decorate("relay", { connections: 0 });
   app.addHook("onClose", async () => db.close());
 
   // Game clients (UE engine HTTP, browser fetch) often send a Content-Type on body-less POST/DELETE, or a type
@@ -51,12 +54,18 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   await app.register(rateLimit, { max: config.rateLimitPerMinute, timeWindow: "1 minute" });
   await app.register(jwt, { secret: config.jwtSecret });
 
-  app.get("/health", async () => ({ ok: true, version: VERSION }));
+  await app.register(relayPlugin);
+  app.get("/health", async () => ({
+    ok: true,
+    version: VERSION,
+    relay: { enabled: config.relayEnabled, connections: app.relay.connections },
+  }));
 
   await app.register(authRoutes);
   await app.register(itchRoutes);
   await app.register(serverRoutes);
   await app.register(leaderboardRoutes);
+  await app.register(achievementRoutes);
   await app.register(saveRoutes);
 
   return app;
