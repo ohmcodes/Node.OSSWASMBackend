@@ -63,17 +63,20 @@ docker compose up -d
 docker compose logs -f           # look for "OSSWASM backend ready"
 ```
 
-To build the image on the machine instead of pulling it:
+`docker-compose.yml` builds the image from the repo's `Dockerfile`, so no registry is needed. After `git pull`, rebuild with
+`docker compose up -d --build`. To pull the prebuilt image from GitHub instead:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.image.yml up -d
 ```
 
 ## 3b. Portainer
 
 1. **Stacks → Add stack**, name it `osswasm-backend`.
-2. Choose **Web editor** and paste the contents of [`docker-compose.yml`](../docker-compose.yml).
-   (Or choose **Repository** with `https://github.com/ohmcodes/Node.OSSWASMBackend` and compose path `docker-compose.yml`.)
+2. Choose **Repository** with `https://github.com/ohmcodes/Node.OSSWASMBackend` and compose path `docker-compose.yml`.
+   Portainer clones the repo and builds the `Dockerfile` on your server. (The Web editor can't build: it has no source
+   files, so paste the compose file there only together with the `docker-compose.image.yml` image setting.)
+   To update: stack → **Pull and redeploy** (it rebuilds).
 3. Under **Environment variables**, add `JWT_SECRET` and `SERVER_KEYS` (and optionally `ALLOWED_ORIGINS`, `HOST_PORT`).
 4. **Deploy the stack.**
 5. Open the container's **Logs** and look for `OSSWASM backend ready`.
@@ -229,7 +232,7 @@ A web page at `https://api.yourdomain.com/admin/` shows connected servers, relay
 
 1. Generate a key like in section 2 and add it as `ADMIN_KEY` (Portainer: Stack → Environment variables; TrueNAS: add
    `ADMIN_KEY: "<key>"` to the YAML), then redeploy. With no `ADMIN_KEY` the dashboard stays off.
-   If you pull the image (`ghcr.io/...`), update to a version that includes the dashboard first.
+   Redeploy so the image is rebuilt from the latest code (Portainer: **Pull and redeploy**).
 2. Open `/admin/`, type the key. **First time only:** scan the QR code with an authenticator app, type the 6-digit
    code, and **save the 8 recovery codes** (shown once; each works once).
 3. Later logins: key + code. Sessions last 12 hours; 10 wrong attempts lock that IP for 5 minutes.

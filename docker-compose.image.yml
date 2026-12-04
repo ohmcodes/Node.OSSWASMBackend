@@ -1,0 +1,5 @@
+# Override: use a prebuilt image from the registry (published by CI) instead of building the Dockerfile.
+services:
+  osswasm-backend:
+    image: ${OSSWASM_IMAGE:-ghcr.io/ohmcodes/osswasm-backend:latest}
+    pull_policy: always
