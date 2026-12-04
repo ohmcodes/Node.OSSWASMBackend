@@ -150,7 +150,11 @@ curl https://api.yourdomain.com/health
 # {"ok":true,"version":"0.1.0"}
 ```
 
-Register a fake server and list it:
+Register a fake server and list it. Use the block for your shell. **Quoting matters:** the Linux/macOS/Git Bash
+form fails on Windows `cmd.exe` and PowerShell with `{"statusCode":400,"message":"Body is not valid JSON"}`,
+because those shells strip the double quotes inside single quotes.
+
+Linux, macOS or Git Bash:
 
 ```bash
 curl -X POST https://api.yourdomain.com/v1/servers/register \
@@ -159,7 +163,24 @@ curl -X POST https://api.yourdomain.com/v1/servers/register \
 curl https://api.yourdomain.com/v1/servers
 ```
 
-It disappears from the list after 30 seconds (no heartbeats).
+Windows PowerShell (no quoting problems):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri https://api.yourdomain.com/v1/servers/register `
+  -Headers @{ "x-server-key" = "<your server key>" } -ContentType "application/json" `
+  -Body '{"name":"Test","version":"1.0","connectUrl":"wss://game.yourdomain.com","maxPlayers":8}'
+Invoke-RestMethod https://api.yourdomain.com/v1/servers
+```
+
+Windows with `curl.exe` (not the `curl` alias): put the JSON in a file and send it with `--data-binary "@file"`:
+
+```powershell
+'{"name":"Test","version":"1.0","connectUrl":"wss://game.yourdomain.com","maxPlayers":8}' | Set-Content -Encoding ascii reg.json
+curl.exe -X POST https://api.yourdomain.com/v1/servers/register -H "content-type: application/json" -H "x-server-key: <your server key>" --data-binary "@reg.json"
+```
+
+A good answer looks like `{"serverId":"...","serverToken":"...","heartbeatIntervalSeconds":...,"ttlSeconds":...}`.
+A `401` means the key does not match `SERVER_KEYS`. The entry disappears from the list after 30 seconds (no heartbeats).
 
 Then in the UE project set `BackendUrl=https://api.yourdomain.com` (guide 02).
 
