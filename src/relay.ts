@@ -8,6 +8,7 @@ import type { FastifyInstance } from "fastify";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { originMatcher } from "./cors.js";
 import { now } from "./db.js";
+import { GAME_ID_PATTERN, gameUsable, getGame } from "./game.js";
 
 /**
  * WebSocket-to-UDP relay, compatible with the engine's web socket layer (Engine/Platforms/Wasm/Source/Runtime/Sockets)
@@ -99,11 +100,17 @@ export default async function relayPlugin(app: FastifyInstance) {
   const perIp = new Map<string, number>();
   const dnsCache = new Map<string, { ips: string[]; expires: number }>();
   const liveServers = db.prepare("SELECT connect_url FROM servers WHERE last_heartbeat >= ?");
+  const liveGameServers = db.prepare("SELECT connect_url FROM servers WHERE last_heartbeat >= ? AND game_id = ?");
 
-  /** Resolved IPv4 address -> ports of registered servers. Hostnames are resolved (cached 60 s). */
-  async function allowedDestinations(): Promise<Set<string>> {
+  /**
+   * Resolved IPv4 address -> ports of registered servers. Hostnames are resolved (cached 60 s).
+   * With a game id only that game's servers count (browsers can't set headers on a WebSocket, so the public game id
+   * comes as ?game=). Without one (self-host only) every registered server counts, as before.
+   */
+  async function allowedDestinations(gameId: string | undefined): Promise<Set<string>> {
     const out = new Set<string>();
-    const rows = liveServers.all(now() - config.serverTtl * 1000) as { connect_url: string }[];
+    const since = now() - config.serverTtl * 1000;
+    const rows = (gameId === undefined ? liveServers.all(since) : liveGameServers.all(since, gameId)) as { connect_url: string }[];
     for (const row of rows) {
       const target = parseConnectUrl(row.connect_url);
       if (!target) continue;
@@ -122,9 +129,9 @@ export default async function relayPlugin(app: FastifyInstance) {
     return out;
   }
 
-  async function destinationAllowed(host: string, port: number): Promise<boolean> {
+  async function destinationAllowed(host: string, port: number, gameId: string | undefined): Promise<boolean> {
     if (config.relayAllow.some((cidr) => inCidr(host, cidr))) return true;
-    return (await allowedDestinations()).has(`${host}:${port}`);
+    return (await allowedDestinations(gameId)).has(`${host}:${port}`);
   }
 
   function clientIp(request: IncomingMessage): string {
@@ -145,7 +152,10 @@ export default async function relayPlugin(app: FastifyInstance) {
   app.server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://relay");
-      if (url.pathname !== "/udp") return refuse(socket, "404 Not Found", "path", { path: url.pathname });
+      // The game may come as /g/<gameId>/udp (the engine appends "/udp" to -WebRelay=, so this form works with a stock
+      // engine) or as ?game=<gameId>.
+      const pathMatch = /^(?:\/g\/([A-Za-z0-9_.-]{1,64}))?\/udp$/.exec(url.pathname);
+      if (!pathMatch) return refuse(socket, "404 Not Found", "path", { path: url.pathname });
 
       const origin = request.headers.origin;
       if (origin && !originAllowed(origin)) return refuse(socket, "403 Forbidden", "origin", { origin });
@@ -157,7 +167,13 @@ export default async function relayPlugin(app: FastifyInstance) {
       if (colon <= 0 || !isIPv4(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
         return refuse(socket, "400 Bad Request", "bad target", { to });
       }
-      if (!(await destinationAllowed(host, port))) return refuse(socket, "403 Forbidden", "destination not registered", { to });
+      const game = pathMatch[1] ?? url.searchParams.get("game") ?? undefined;
+      if (game !== undefined && !GAME_ID_PATTERN.test(game)) return refuse(socket, "400 Bad Request", "bad game id");
+      if (config.hostedMode) {
+        if (!game) return refuse(socket, "400 Bad Request", "game id required");
+        if (!gameUsable(getGame(db, game))) return refuse(socket, "403 Forbidden", "game unavailable", { game });
+      }
+      if (!(await destinationAllowed(host, port, game))) return refuse(socket, "403 Forbidden", "destination not registered", { to });
 
       const ip = clientIp(request);
       if (state.connections >= config.relayMaxTotal) return refuse(socket, "503 Service Unavailable", "busy");

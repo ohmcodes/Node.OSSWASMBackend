@@ -1,36 +1,24 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { requirePlayer, sha256 } from "../auth.js";
+import { requirePlayer, safeEqual, sha256 } from "../auth.js";
+import { countPlayers } from "../data.js";
 import { now } from "../db.js";
+import { quotasFor } from "../game.js";
 import { randomGuestName, sanitizeDisplayName } from "../names.js";
-
-interface PlayerRow {
-  id: string;
-  display_name: string;
-  created_at: number;
-}
+import { issueLogin, issueToken, type PlayerRow } from "../session.js";
 
 const displayName = { type: "string", minLength: 1, maxLength: 32 } as const;
 
 export default async function authRoutes(app: FastifyInstance) {
   const { db, config } = app;
 
-  const findByDevice = db.prepare("SELECT id, display_name, created_at FROM players WHERE device_hash = ?");
-  const findById = db.prepare("SELECT id, display_name, created_at FROM players WHERE id = ?");
+  const findByDevice = db.prepare("SELECT id, display_name, created_at FROM players WHERE game_id = ? AND device_hash = ?");
+  const findById = db.prepare("SELECT id, display_name, created_at FROM players WHERE game_id = ? AND id = ?");
   const insert = db.prepare(
-    "INSERT INTO players (id, display_name, device_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO players (id, game_id, display_name, device_hash, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
   );
-  const touch = db.prepare("UPDATE players SET last_seen_at = ? WHERE id = ?");
-  const rename = db.prepare("UPDATE players SET display_name = ? WHERE id = ?");
-
-  const issue = (row: PlayerRow) => ({
-    token: app.jwt.sign(
-      { typ: "player", sub: row.id, name: row.display_name },
-      { expiresIn: config.playerTokenTtl },
-    ),
-    expiresIn: config.playerTokenTtl,
-    player: { id: row.id, displayName: row.display_name, createdAt: row.created_at },
-  });
+  const touch = db.prepare("UPDATE players SET last_seen_at = ? WHERE game_id = ? AND id = ?");
+  const rename = db.prepare("UPDATE players SET display_name = ? WHERE game_id = ? AND id = ?");
 
   /**
    * Guest login. The client sends a stable deviceId (browser: random id kept in browser storage;
@@ -52,31 +40,66 @@ export default async function authRoutes(app: FastifyInstance) {
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
+      const gameId = request.gameId;
       const { deviceId, displayName: rawName } = request.body ?? {};
       const name = rawName ? sanitizeDisplayName(rawName) || undefined : undefined;
       const deviceHash = deviceId ? sha256(deviceId) : null;
 
-      let row = deviceHash ? (findByDevice.get(deviceHash) as PlayerRow | undefined) : undefined;
+      let row = deviceHash ? (findByDevice.get(gameId, deviceHash) as PlayerRow | undefined) : undefined;
       if (row) {
-        touch.run(now(), row.id);
+        touch.run(now(), gameId, row.id);
         if (name && name !== row.display_name) {
-          rename.run(name, row.id);
+          rename.run(name, gameId, row.id);
           row = { ...row, display_name: name };
         }
       } else {
+        const quotas = quotasFor(app, gameId);
+        if (quotas && countPlayers(db, gameId) >= quotas.maxPlayers) {
+          return reply.code(429).send({ error: "quota_exceeded", message: "This game has reached its player limit." });
+        }
         const id = randomUUID();
         const t = now();
         const finalName = name ?? randomGuestName();
-        insert.run(id, finalName, deviceHash, t, t);
+        insert.run(id, gameId, finalName, deviceHash, t, t);
         row = { id, display_name: finalName, created_at: t };
       }
-      return issue(row);
+      const login = issueLogin(app, gameId, row);
+      if (!login) return reply.code(403).send({ error: "player_revoked", message: "This player is blocked in this game." });
+      return login;
+    },
+  );
+
+  /** Trade the install credential for a fresh access token. The install stays valid until it is rotated or revoked. */
+  app.post<{ Body: { installId: string; secret: string } }>(
+    "/v1/auth/refresh",
+    {
+      config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+      schema: {
+        body: {
+          type: "object",
+          required: ["installId", "secret"],
+          additionalProperties: false,
+          properties: { installId: { type: "string", format: "uuid" }, secret: { type: "string", minLength: 1, maxLength: 128 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const denied = () => reply.code(401).send({ error: "unauthorized", message: "The install credential is not valid." });
+      const row = db
+        .prepare("SELECT id, player_id, secret_hash, revoked_at FROM installs WHERE id = ? AND game_id = ?")
+        .get(request.body.installId, request.gameId) as { id: string; player_id: string; secret_hash: string; revoked_at: number | null } | undefined;
+      if (!row || row.revoked_at !== null || !safeEqual(row.secret_hash, sha256(request.body.secret))) return denied();
+      const player = findById.get(request.gameId, row.player_id) as PlayerRow | undefined;
+      if (!player) return denied();
+      db.prepare("UPDATE installs SET last_used_at = ? WHERE id = ?").run(now(), row.id);
+      touch.run(now(), request.gameId, player.id);
+      return issueToken(app, request.gameId, player);
     },
   );
 
   app.get("/v1/me", { preHandler: requirePlayer }, async (request, reply) => {
-    const row = findById.get(request.user.sub) as PlayerRow | undefined;
+    const row = findById.get(request.gameId, request.user.sub) as PlayerRow | undefined;
     if (!row) return reply.code(404).send({ error: "not_found" });
     return { id: row.id, displayName: row.display_name, createdAt: row.created_at };
   });
@@ -98,10 +121,10 @@ export default async function authRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const clean = sanitizeDisplayName(request.body.displayName);
       if (!clean) return reply.code(400).send({ error: "bad_request", message: "Display name is empty after removing invalid characters." });
-      rename.run(clean, request.user.sub);
-      const row = findById.get(request.user.sub) as PlayerRow | undefined;
+      rename.run(clean, request.gameId, request.user.sub);
+      const row = findById.get(request.gameId, request.user.sub) as PlayerRow | undefined;
       if (!row) return reply.code(404).send({ error: "not_found" });
-      return issue(row);
+      return issueToken(app, request.gameId, row);
     },
   );
 }

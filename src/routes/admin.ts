@@ -9,6 +9,7 @@ import { startSampler, systemInfo } from "../metrics.js";
 import { parseConnectUrl } from "../relay.js";
 import { newRecoveryCodes, newSecret, otpauthUri, verifyTotp } from "../totp.js";
 import { VERSION } from "../app.js";
+import { registerHostedAdmin } from "./admin-hosted.js";
 
 /**
  * Admin dashboard: static files in /public served under /admin/, plus a small JSON API under /v1/admin/.
@@ -281,10 +282,23 @@ export default async function adminRoutes(app: FastifyInstance) {
     return { ok: true, version: VERSION };
   });
 
-  app.get("/v1/admin/overview", { preHandler: requireAdmin, ...apiConfig }, async (_request, reply) => {
+  app.get<{ Querystring: { gameId?: string } }>(
+    "/v1/admin/overview",
+    {
+      preHandler: requireAdmin,
+      ...apiConfig,
+      schema: { querystring: { type: "object", properties: { gameId: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$" } } } },
+    },
+    async (request, reply) => {
     noStore(reply);
     const t = now();
-    const rows = db.prepare("SELECT * FROM servers ORDER BY last_heartbeat DESC, name ASC LIMIT 1000").all() as unknown as ServerRow[];
+    // Optional ?gameId= narrows servers, players and counts to one game.
+    const gameId = request.query.gameId;
+    const only = gameId ? " WHERE game_id = ?" : "";
+    const gp: string[] = gameId ? [gameId] : [];
+    const rows = db
+      .prepare(`SELECT * FROM servers${only} ORDER BY last_heartbeat DESC, name ASC LIMIT 1000`)
+      .all(...gp) as unknown as ServerRow[];
     const sessions = [...app.relay.sessions.values()];
 
     const servers = rows.map((row) => {
@@ -325,10 +339,11 @@ export default async function adminRoutes(app: FastifyInstance) {
         return target && target.port === port && target.host === host;
       })?.name ?? null;
 
-    const count = (sql: string, ...params: number[]) => (db.prepare(sql).get(...params) as { n: number }).n;
+    const count = (table: string, extra = "", ...params: number[]) =>
+      (db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${gameId ? "game_id = ?" : "1 = 1"}${extra}`).get(...gp, ...params) as { n: number }).n;
     const recent = db
-      .prepare("SELECT id, display_name, created_at, last_seen_at FROM players ORDER BY last_seen_at DESC LIMIT 25")
-      .all() as { id: string; display_name: string; created_at: number; last_seen_at: number }[];
+      .prepare(`SELECT id, display_name, created_at, last_seen_at FROM players${only} ORDER BY last_seen_at DESC LIMIT 25`)
+      .all(...gp) as { id: string; display_name: string; created_at: number; last_seen_at: number }[];
 
     return {
       version: VERSION,
@@ -366,18 +381,20 @@ export default async function adminRoutes(app: FastifyInstance) {
           })),
       },
       players: {
-        total: count("SELECT COUNT(*) AS n FROM players"),
-        active5m: count("SELECT COUNT(*) AS n FROM players WHERE last_seen_at >= ?", t - 5 * 60_000),
-        active24h: count("SELECT COUNT(*) AS n FROM players WHERE last_seen_at >= ?", t - 24 * 3600_000),
+        total: count("players"),
+        active5m: count("players", " AND last_seen_at >= ?", t - 5 * 60_000),
+        active24h: count("players", " AND last_seen_at >= ?", t - 24 * 3600_000),
         recent: recent.map((p) => ({ id: p.id, name: p.display_name, createdAt: p.created_at, lastSeen: p.last_seen_at })),
       },
       counts: {
-        scores: count("SELECT COUNT(*) AS n FROM scores"),
-        saves: count("SELECT COUNT(*) AS n FROM saves"),
-        achievements: count("SELECT COUNT(*) AS n FROM achievement_defs"),
-        unlocks: count("SELECT COUNT(*) AS n FROM player_achievements"),
+        scores: count("scores"),
+        saves: count("saves"),
+        achievements: count("achievement_defs"),
+        unlocks: count("player_achievements"),
       },
       system: systemInfo(config.databasePath, sampler.container),
+      hostedMode: config.hostedMode,
+      gameId: gameId ?? null,
     };
   });
 
@@ -440,4 +457,6 @@ export default async function adminRoutes(app: FastifyInstance) {
       return { ok: true };
     },
   );
+
+  if (config.hostedMode) registerHostedAdmin(app, { requireAdmin, apiConfig, noStore });
 }

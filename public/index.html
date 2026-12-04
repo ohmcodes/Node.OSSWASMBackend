@@ -44,6 +44,10 @@
           <svg viewBox="0 0 24 24" class="ic"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
           <span>System</span>
         </button>
+        <button role="tab" data-view="developers" aria-selected="false" title="Developers" hidden>
+          <svg viewBox="0 0 24 24" class="ic"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>
+          <span>Developers</span><b id="tab-developers" class="pill"></b>
+        </button>
       </nav>
 
       <div class="tools">
@@ -75,11 +79,13 @@
 
     <main>
       <p id="banner" class="banner" hidden></p>
+      <div id="game-filter" class="toolbar" hidden></div>
 
       <section id="view-overview" class="view" data-view="overview"></section>
       <section id="view-servers" class="view" data-view="servers" hidden></section>
       <section id="view-clients" class="view" data-view="clients" hidden></section>
       <section id="view-system" class="view" data-view="system" hidden></section>
+      <section id="view-developers" class="view" data-view="developers" hidden></section>
     </main>
   </div>
 
@@ -96,6 +102,11 @@
         </button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Form dialog (decisions with a note, quotas) -->
+  <dialog id="form-dlg" class="confirm">
+    <form method="dialog" id="form-dlg-form"></form>
   </dialog>
 
   <script src="js/qrcode.js" defer></script>

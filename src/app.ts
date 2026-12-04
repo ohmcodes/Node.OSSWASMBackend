@@ -1,12 +1,15 @@
 import cors from "@fastify/cors";
 import jwt from "@fastify/jwt";
 import rateLimit from "@fastify/rate-limit";
+import { STATUS_CODES } from "node:http";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import type { Config } from "./config.js";
 import { originMatcher } from "./cors.js";
 import { type Db, openDb } from "./db.js";
+import { registerGameScope } from "./game.js";
 import achievementRoutes from "./routes/achievements.js";
 import authRoutes from "./routes/auth.js";
+import developerRoutes from "./routes/developers.js";
 import adminRoutes from "./routes/admin.js";
 import relayPlugin, { createRelayState } from "./relay.js";
 import itchRoutes from "./routes/itch.js";
@@ -26,7 +29,7 @@ export const VERSION = "0.1.0";
 
 export async function buildApp(config: Config, options: FastifyServerOptions = {}) {
   const app = Fastify({ trustProxy: config.trustProxy, ...options });
-  const db = openDb(config.databasePath);
+  const db = openDb(config.databasePath, { seedDefaultGame: !config.hostedMode });
   app.decorate("db", db);
   app.decorate("config", config);
   app.decorate("relay", createRelayState());
@@ -54,11 +57,24 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   await app.register(cors, {
     origin: (origin, cb) => cb(null, !origin || allowOrigin(origin)),
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "X-Server-Key", "X-Server-Token", "X-Server-Id"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Server-Key", "X-Server-Token", "X-Server-Id", "X-Game-Id", "X-Build-Key", "X-Install-Id"],
     maxAge: 600,
   });
   await app.register(rateLimit, { max: config.rateLimitPerMinute, timeWindow: "1 minute" });
   await app.register(jwt, { secret: config.jwtSecret });
+  registerGameScope(app);
+
+  if (config.hostedMode) {
+    // Hosted: never show internals of an unexpected failure to a caller; the details go to the log only.
+    app.setErrorHandler((error: { statusCode?: number; code?: string; message: string }, request, reply) => {
+      const status = error.statusCode && error.statusCode >= 400 ? error.statusCode : 500;
+      if (status >= 500) {
+        request.log.error({ err: error }, "request failed");
+        return reply.code(500).send({ error: "internal_error", message: "Something went wrong." });
+      }
+      return reply.code(status).send({ statusCode: status, code: error.code, error: STATUS_CODES[status], message: error.message });
+    });
+  }
 
   await app.register(relayPlugin);
   app.get("/health", async () => ({
@@ -67,6 +83,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
     relay: { enabled: config.relayEnabled, connections: app.relay.connections },
   }));
 
+  if (config.hostedMode) await app.register(developerRoutes);
   await app.register(authRoutes);
   await app.register(itchRoutes);
   await app.register(serverRoutes);

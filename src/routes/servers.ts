@@ -10,7 +10,10 @@ import {
   sha256,
 } from "../auth.js";
 import { splitKey } from "../config.js";
+import { countServers } from "../data.js";
 import { now } from "../db.js";
+import { quotasFor, sameGame } from "../game.js";
+import { lookupKey, serverKeyOk, touchKey } from "../secrets.js";
 
 interface ServerRow {
   id: string;
@@ -28,6 +31,7 @@ interface ServerRow {
   created_at: number;
   last_heartbeat: number;
   game_id: string;
+  key_id: string | null;
 }
 
 export function toPublicServer(row: ServerRow) {
@@ -95,8 +99,8 @@ export default async function serverRoutes(app: FastifyInstance) {
   const getServer = db.prepare("SELECT * FROM servers WHERE id = ?");
   const insertServer = db.prepare(`
     INSERT INTO servers (id, token_hash, name, region, map, mode, version, connect_url,
-                         max_players, players, state, metadata, created_at, last_heartbeat, game_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+                         max_players, players, state, metadata, created_at, last_heartbeat, game_id, key_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const deleteServer = db.prepare("DELETE FROM servers WHERE id = ?");
   const deleteExpired = db.prepare("DELETE FROM servers WHERE last_heartbeat < ?");
   const deleteUsedTickets = db.prepare("DELETE FROM used_tickets WHERE expires_at < ?");
@@ -122,7 +126,11 @@ export default async function serverRoutes(app: FastifyInstance) {
   const requireServer = async (request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
     const token = serverTokenHeader(request);
     const row = getServer.get(request.params.id) as ServerRow | undefined;
-    if (!token || !row || !safeEqual(sha256(token), row.token_hash)) {
+    if (!token || !row || !safeEqual(sha256(token), row.token_hash) || !sameGame(request, row.game_id)) {
+      return reply.code(401).send({ error: "unauthorized", message: "Unknown server or bad x-server-token." });
+    }
+    // Hosted: revoking the server key that registered this server shuts it out too.
+    if (!serverKeyOk(db, config.hostedMode, row.key_id)) {
       return reply.code(401).send({ error: "unauthorized", message: "Unknown server or bad x-server-token." });
     }
     request.serverId = row.id;
@@ -144,10 +152,30 @@ export default async function serverRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const key = serverKeyHeader(request);
-      // Entries may be "gameId@key"; the server sends either the full entry or only the key part.
-      const entry = key ? config.serverKeys.find((k) => safeEqual(k, key) || safeEqual(splitKey(k).key, key)) : undefined;
-      if (!key || !entry) {
-        return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-server-key." });
+      let gameId: string;
+      let keyId: string | null = null;
+      if (config.hostedMode) {
+        // Hosted: only database keys of kind "server" work, and only for the game they were created for.
+        const row = lookupKey(db, key, "server");
+        if (!row) return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-server-key." });
+        if (row.game_id !== request.gameId) {
+          return reply.code(403).send({ error: "wrong_game", message: "This server key belongs to another game." });
+        }
+        touchKey(db, row);
+        gameId = row.game_id;
+        keyId = row.id;
+      } else {
+        // Entries may be "gameId@key"; the server sends either the full entry or only the key part.
+        const entry = key ? config.serverKeys.find((k) => safeEqual(k, key) || safeEqual(splitKey(k).key, key)) : undefined;
+        if (!key || !entry) {
+          return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-server-key." });
+        }
+        gameId = splitKey(entry).gameId;
+      }
+      const quotas = quotasFor(app, gameId);
+      if (quotas) sweep();
+      if (quotas && countServers(db, gameId) >= quotas.maxServers) {
+        return reply.code(429).send({ error: "quota_exceeded", message: "This game has reached its server limit." });
       }
       const b = request.body;
       const id = randomUUID();
@@ -156,7 +184,7 @@ export default async function serverRoutes(app: FastifyInstance) {
       insertServer.run(
         id, sha256(token), b.name, b.region ?? "default", b.map ?? "", b.mode ?? "", b.version,
         b.connectUrl, b.maxPlayers, b.players ?? 0, b.state ?? "open", metadataJson(b.metadata), t, t,
-        splitKey(entry).gameId,
+        gameId, keyId,
       );
       request.log.info({ serverId: id, name: b.name, connectUrl: b.connectUrl }, "server registered");
       return reply.code(201).send({
@@ -240,6 +268,8 @@ export default async function serverRoutes(app: FastifyInstance) {
         return { valid: false, reason: "invalid_or_expired" };
       }
       if (claims.sid !== request.params.id) return { valid: false, reason: "wrong_server" };
+      const server = getServer.get(request.params.id) as unknown as ServerRow; // requireServer checked it exists
+      if ((claims.gid ?? (config.hostedMode ? undefined : "default")) !== server.game_id) return { valid: false, reason: "wrong_game" };
       const used = insertTicket.run(claims.jti, now() + config.joinTicketTtl * 1000);
       if (used.changes === 0) return { valid: false, reason: "already_used" };
       return { valid: true, playerId: claims.sub, displayName: claims.name };
@@ -265,8 +295,8 @@ export default async function serverRoutes(app: FastifyInstance) {
     async (request) => {
       sweep();
       const { version, region, includeFull } = request.query;
-      const where = ["state != 'closed'"];
-      const params: string[] = [];
+      const where = ["state != 'closed'", "game_id = ?"];
+      const params: string[] = [request.gameId];
       if (version) { where.push("version = ?"); params.push(version); }
       if (region) { where.push("region = ?"); params.push(region); }
       if (!includeFull) where.push("players < max_players AND state != 'full'");
@@ -279,7 +309,7 @@ export default async function serverRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/v1/servers/:id", { schema: { params: idParams } }, async (request, reply) => {
     const row = getServer.get(request.params.id) as ServerRow | undefined;
-    if (!row || !isAlive(row)) return reply.code(404).send({ error: "not_found" });
+    if (!row || row.game_id !== request.gameId || !isAlive(row)) return reply.code(404).send({ error: "not_found" });
     return toPublicServer(row);
   });
 
@@ -289,10 +319,10 @@ export default async function serverRoutes(app: FastifyInstance) {
     { preHandler: requirePlayer, schema: { params: idParams } },
     async (request, reply) => {
       const row = getServer.get(request.params.id) as ServerRow | undefined;
-      if (!row || !isAlive(row) || row.state === "closed") return reply.code(404).send({ error: "not_found" });
+      if (!row || row.game_id !== request.gameId || !isAlive(row) || row.state === "closed") return reply.code(404).send({ error: "not_found" });
       if (row.players >= row.max_players || row.state === "full") return reply.code(409).send({ error: "server_full" });
       const ticket = app.jwt.sign(
-        { typ: "join", sub: request.user.sub, name: request.user.name, sid: row.id, jti: randomUUID() },
+        { typ: "join", sub: request.user.sub, name: request.user.name, sid: row.id, jti: randomUUID(), gid: request.gameId },
         { expiresIn: config.joinTicketTtl },
       );
       return { connectUrl: row.connect_url, ticket, expiresIn: config.joinTicketTtl };

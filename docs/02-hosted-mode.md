@@ -1,0 +1,253 @@
+# 02 - Hosted mode (public, multi-tenant backend)
+
+Hosted mode lets other developers use **your** backend without sharing one trust domain. Each developer signs up, you
+approve them, they create games, and every game gets its own keys, data and quotas. Self-hosting stays the default and
+needs none of this: with `HOSTED_MODE=false` (the default) nothing described here is active.
+
+## 1. Turn it on (operator)
+
+In `.env` (or the Portainer / TrueNAS environment):
+
+```
+HOSTED_MODE=true
+JWT_SECRET=<long random>          # signs every token; rotating it logs everybody out
+ADMIN_KEY=<long random>           # you approve developers through the admin API / 2FA session
+PUBLIC_URL=https://api.example.com
+TRUST_PROXY=true                  # behind Nginx Proxy Manager / Cloudflare Tunnel
+ALLOWED_ORIGINS=                  # keep the defaults (itch.io, localhost) or list the sites that host web builds
+# optional
+DEV_MAX_GAMES=5
+DEV_SIGNUP_PER_HOUR=5
+QUOTA_MAX_SERVERS=10
+QUOTA_MAX_PLAYERS=10000
+QUOTA_MAX_SAVE_BYTES_TOTAL=104857600
+QUOTA_REQUESTS_PER_MINUTE=600
+```
+
+What changes in hosted mode:
+
+- `SERVER_KEYS` and `DEV_KEYS` are **ignored**. Keys live in the database (hashed) and belong to one game.
+- `X-Game-Id` is required on every `/v1` request (except `/v1/dev/*`, `/v1/admin/*` and the itch.io callback).
+  It must name an **active** game of an **approved** developer.
+- Player access tokens last **3600 s** (set `PLAYER_TOKEN_TTL_SECONDS` to change) and carry the game id. Players renew
+  them with the install credential (`POST /v1/auth/refresh`).
+- Quotas are enforced (section 3). Unexpected errors return a generic message; details go to the log only.
+- The built-in `default` game does not exist for clients.
+
+Upgrading an existing database: the first start migrates it (tables get `game_id`, old rows become game `default`).
+**Copy the SQLite file first.** Hosted mode on an old self-host database leaves the old rows under `default`, which no
+client can reach.
+
+## 2. Approving developers (operator)
+
+The admin API uses the same sign-in as the dashboard (setup key, then authenticator code; see guide 01 section 8).
+Get a session token, then:
+
+| Action | Request |
+|---|---|
+| List (optionally `?status=pending`) | `GET /v1/admin/developers` |
+| Approve / reject / suspend (body `{"note":"..."}` optional) | `POST /v1/admin/developers/:id/approve` (or `reject`, `suspend`) |
+| List games with usage | `GET /v1/admin/games` |
+| Suspend / re-activate a game | `POST /v1/admin/games/:id/suspend` (or `activate`) |
+| Change a game's quotas (`null` = back to default) | `PATCH /v1/admin/games/:id/quotas` with e.g. `{"maxServers":20}` |
+| Audit log | `GET /v1/admin/audit?limit=100` |
+| Dashboard data for one game | `GET /v1/admin/overview?gameId=g_...` |
+
+### In the dashboard
+
+With `HOSTED_MODE=true` the admin dashboard (`/admin/`) gets a **Developers** tab (it does not exist in self-host
+mode). Sign in as usual (setup key, then authenticator code). The tab shows a count badge while signups wait for you.
+
+- **Developers**: filter by status (default Pending). Icon buttons: approve (check), reject (x), suspend (pause). Each
+  opens a dialog with an optional note; reject and suspend are red and also suspend all of the developer's games.
+  Approving again does not re-activate games.
+- **Games**: id (with copy button), name, developer, status, used / limit for servers, players, save data and requests
+  per minute. Buttons: show that game's servers or clients (filters Overview, Servers and Clients to the game until you
+  clear the chip at the top), edit quotas (empty field = default, the default is shown as the placeholder), suspend or
+  activate.
+- **Audit**: newest first (50, 100 or 200 entries), with a refresh button.
+
+The page uses the API in the table above; nothing else is needed.
+
+- A new signup is `pending`: no token, cannot create anything.
+- **Suspending or rejecting a developer suspends all their games.** Every request re-checks the game and its developer,
+  so their keys, players and servers stop working at once. Approving again does **not** re-activate games: use
+  `games/:id/activate` for each one.
+- The audit log records signups, approvals, logins, game and key creation, rotation and revocation, suspensions, quota
+  changes and deletions. It never stores secrets.
+
+## 3. Quotas
+
+Per game, defaults from the environment, overridable per game with the PATCH above. Not enforced in self-host mode.
+
+| Quota | Default | Enforced on |
+|---|---|---|
+| `maxServers` | 10 | `POST /v1/servers/register` -> 429 `quota_exceeded` |
+| `maxPlayers` | 10000 | creating a new player (guest or itch login) -> 429 |
+| `maxSaveBytesTotal` | 100 MB | `PUT /v1/saves/:slot` -> 429 |
+| `requestsPerMinute` | 600 | every request of the game -> 429 with `Retry-After` (counter is in memory, per backend process) |
+
+## 4. Backups
+
+Everything is in one SQLite file (`DATABASE_PATH`, `/data/osswasm.db` in Docker; WAL mode, so copy the `-wal` file too or
+use a snapshot). The database holds developer password hashes, key hashes and all players' saves, so **encrypt backups**
+and keep them away from the host. Stop the container or use `sqlite3 osswasm.db ".backup out.db"` for a consistent copy.
+A leaked `JWT_SECRET` lets anyone mint tokens for every game: keep it out of the repo and rotate it after any leak.
+
+## 5. What a developer does
+
+Replace `$API` with your backend URL. Examples are shown for **curl.exe on Windows PowerShell** (a here-string avoids
+quoting problems) and for **bash**. In PowerShell 5 do not write `curl`, that is an alias for `Invoke-WebRequest`.
+
+### 5.1 Sign up and sign in
+
+PowerShell:
+
+```powershell
+$API = "https://api.example.com"
+$body = @{ email = "me@example.com"; password = "a long passphrase here" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$API/v1/dev/signup" -ContentType "application/json" -Body $body
+# status = pending: wait for the operator to approve you
+
+$login = Invoke-RestMethod -Method Post -Uri "$API/v1/dev/login" -ContentType "application/json" -Body $body
+$H = @{ Authorization = "Bearer $($login.token)" }
+```
+
+curl.exe with a body file (no quoting issues):
+
+```powershell
+@'
+{ "email": "me@example.com", "password": "a long passphrase here" }
+'@ | Set-Content -Encoding ascii login.json
+curl.exe -s -X POST "$API/v1/dev/login" -H "Content-Type: application/json" --data-binary "@login.json"
+```
+
+bash:
+
+```bash
+curl -s -X POST "$API/v1/dev/login" -H 'Content-Type: application/json' \
+  -d '{"email":"me@example.com","password":"a long passphrase here"}'
+```
+
+Password minimum is 10 characters. Login before approval answers `403 pending_approval`. The token lasts 12 h.
+
+### 5.2 Create a game
+
+```powershell
+$game = Invoke-RestMethod -Method Post -Uri "$API/v1/dev/games" -Headers $H -ContentType "application/json" `
+  -Body (@{ name = "My Game" } | ConvertTo-Json)
+$GAME = $game.id        # g_xxxxxxxxxxxx : the public Game ID, goes into the plugin / client build
+```
+
+```bash
+curl -s -X POST "$API/v1/dev/games" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"My Game"}'
+```
+
+### 5.3 Create keys (the secret is shown once)
+
+Kinds: `server` (one per dedicated server machine), `dev` (publish achievements, your tools only), `build` (public id of
+a client build).
+
+```powershell
+$srv = Invoke-RestMethod -Method Post -Uri "$API/v1/dev/games/$GAME/keys" -Headers $H -ContentType "application/json" `
+  -Body (@{ kind = "server"; name = "eu-1" } | ConvertTo-Json)
+$srv.key      # oss_srv_... : copy it now, it is never shown again
+```
+
+```bash
+curl -s -X POST "$API/v1/dev/games/$GAME/keys" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"server","name":"eu-1"}'
+```
+
+List (prefix, name, kind, created, last used, revoked; never the secret): `GET /v1/dev/games/$GAME/keys`.
+Revoke: `DELETE /v1/dev/games/$GAME/keys/<keyId>`.
+Rotate: `POST /v1/dev/games/$GAME/keys/<keyId>/rotate` with `{"overlapSeconds":3600}` (default 3600, max 604800). It
+returns the new key; the old one keeps working until the overlap ends, so servers can be restarted one by one.
+
+Revoking a server key also stops the servers it registered. An expired key (rotation overlap over) only blocks new
+registrations.
+
+### 5.4 Register a dedicated server
+
+Send both headers. The game id is public; the key is secret and lives only in the server's environment.
+
+```powershell
+$reg = @'
+{ "name": "EU 1", "version": "1.0", "connectUrl": "play.example.com:7777", "maxPlayers": 16 }
+'@
+$reg | Set-Content -Encoding ascii register.json
+curl.exe -s -X POST "$API/v1/servers/register" -H "X-Game-Id: $GAME" -H "x-server-key: $($srv.key)" `
+  -H "Content-Type: application/json" --data-binary "@register.json"
+```
+
+```bash
+curl -s -X POST "$API/v1/servers/register" -H "X-Game-Id: $GAME" -H "x-server-key: $SERVER_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"EU 1","version":"1.0","connectUrl":"play.example.com:7777","maxPlayers":16}'
+```
+
+Later server calls (heartbeat, verify-ticket, scores, stats) also send `X-Game-Id` plus `x-server-token`.
+
+### 5.5 Publish achievements
+
+```powershell
+curl.exe -s -X PUT "$API/v1/games/$GAME/achievements" -H "X-Game-Id: $GAME" -H "x-dev-key: $DEVKEY" `
+  -H "Content-Type: application/json" --data-binary "@achievements.json"
+```
+
+### 5.6 Usage, player deletion, game deletion
+
+```powershell
+Invoke-RestMethod -Uri "$API/v1/dev/games/$GAME/usage" -Headers $H        # players, servers, save bytes, requests vs quotas
+Invoke-RestMethod -Method Delete -Uri "$API/v1/dev/games/$GAME/players/<playerId>" -Headers $H   # one player's data (GDPR)
+Invoke-RestMethod -Method Delete -Uri "$API/v1/dev/games/$GAME/installs/<installId>" -Headers $H # block one install
+
+# deletes EVERYTHING of the game: players, scores, saves, identities, installs, servers, achievements, keys
+Invoke-RestMethod -Method Delete -Uri "$API/v1/dev/games/$GAME" -Headers $H -ContentType "application/json" `
+  -Body (@{ confirm = $GAME } | ConvertTo-Json)
+```
+
+### 5.7 What the client sends
+
+Every request: `X-Game-Id: <game id>`; optional `X-Build-Key: <build key>`. Browsers cannot set headers on a WebSocket,
+so the relay takes the game as a query parameter: `wss://<backend>/udp?to=<ip>:<port>&game=<game id>` (required in
+hosted mode; only that game's registered servers are reachable). The game id also works as a path prefix,
+`wss://<backend>/g/<game id>/udp?to=...`, so a stock engine works with `-WebRelay=wss://<backend>/g/<game id>`
+(the engine appends `/udp?to=...` itself).
+
+Login returns `{token, expiresIn, player, install:{id, secret}}`. Keep `install.secret` on the player's device. When
+the token expires, `POST /v1/auth/refresh` with `{installId, secret}` returns a new one. A new login on the same device
+rotates the secret (the old one stops working). A revoked install cannot log in again until the player's data is deleted.
+
+## 6. Security model
+
+| Credential | Where it lives | Secret | Scope | Revoke |
+|---|---|---|---|---|
+| Game ID (`g_...`) | plugin / client build | no | identifies the game | suspend or delete the game |
+| Build key (`oss_bld_...`) | client build | no (identification only) | quotas, block a leaked or old build | revoke the key |
+| Server key (`oss_srv_...`) | the server machine env/args only | yes | register servers of ONE game; servers it registered stop when it is revoked | revoke, or rotate with overlap |
+| Dev key (`oss_dev_...`) | developer tools only | yes | publish achievements of ONE game | revoke, or rotate |
+| Install credential (`oss_ins_...`) | the player's device | yes, per install | refresh player tokens of ONE game | revoke the install, delete the player |
+| Player token (JWT, 1 h) | memory | yes | player API of ONE game (`gid` claim) | expires; dies at once if the player or game is deleted or suspended |
+| Join ticket (JWT, 60 s) | memory | yes | one server of one game, usable once | expires |
+| Developer token (JWT, 12 h) | developer's machine | yes | their own games only | operator suspends the developer |
+
+Rules the code follows:
+
+- Keys are 256-bit random values with a readable prefix. Only the SHA-256 is stored, compared in constant time; the
+  secret appears once in the creation response (`Cache-Control: no-store`). Passwords use salted scrypt.
+- Least privilege: a server key cannot act as a dev key, a player token cannot call server routes, a dev token is not an
+  admin token.
+- One game-scoping hook (`src/game.ts`) resolves the game; every query is filtered by `game_id`. Tests prove game A cannot
+  read or change game B's players, scores, saves, servers, achievements, tickets or keys.
+- Logs never contain credential headers (redacted) or query strings. No secret is ever accepted in a URL.
+- Signup and login are rate limited per IP. Error messages are generic (`Wrong email or password`).
+
+## 7. Known limits
+
+- Developer signup has **no email verification**: the operator's approval is the gate.
+- The per-minute request counter is in memory, per process (single backend instance).
+- Relay sessions already open when a game is suspended or deleted close on their own (idle timeout or server removal).
+- Pending itch.io logins are in memory and tied to the game that started them.
+- The plugin does not send `X-Game-Id` yet (its `GameId` setting only drives achievements); until it does, hosted mode
+  needs a custom client or a patched plugin.

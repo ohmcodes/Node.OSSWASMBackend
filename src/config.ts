@@ -49,6 +49,17 @@ export interface Config {
   relayMaxPps: number;
   /** Extra IPv4 networks (CIDR) the relay may reach besides the registered servers. Normally empty. */
   relayAllow: string[];
+  /** Multi-tenant public backend: developer accounts, per-game keys and quotas. Off = classic self-host. */
+  hostedMode: boolean;
+  /** Games one approved developer may create (hosted mode). */
+  devMaxGames: number;
+  /** Developer signups allowed per IP per hour (hosted mode). */
+  devSignupPerHour: number;
+  /** Default per-game quotas (hosted mode only; the operator may override per game). */
+  quotaMaxServers: number;
+  quotaMaxPlayers: number;
+  quotaMaxSaveBytesTotal: number;
+  quotaRequestsPerMinute: number;
 }
 
 export const DEFAULT_GAME_ID = "default";
@@ -97,15 +108,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     warnings.push("JWT_SECRET not set: using a random secret, player tokens reset on restart.");
   }
 
+  const hosted = overrides.hostedMode ?? bool(env.HOSTED_MODE, false);
+
   let serverKeys = list(env.SERVER_KEYS) ?? [];
-  if (serverKeys.length === 0) {
+  if (hosted) {
+    if (serverKeys.length > 0) warnings.push("HOSTED_MODE is on: SERVER_KEYS is ignored, servers use per-game keys from the database.");
+    serverKeys = [];
+  } else if (serverKeys.length === 0) {
     if (production) throw new Error("SERVER_KEYS must be set when NODE_ENV=production");
     serverKeys = ["dev-server-key"];
     warnings.push('SERVER_KEYS not set: dedicated servers can register with "dev-server-key".');
   }
 
   let devKeys = list(env.DEV_KEYS) ?? [];
-  if (devKeys.length === 0 && !production) {
+  if (hosted) {
+    devKeys = [];
+  } else if (devKeys.length === 0 && !production) {
     devKeys = ["dev-dev-key"];
     warnings.push('DEV_KEYS not set: achievements can be published with "dev-dev-key".');
   }
@@ -115,7 +133,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     adminKey = "dev-admin-key";
     warnings.push('ADMIN_KEY not set: the dashboard at /admin/ accepts "dev-admin-key".');
   } else if (!adminKey) {
-    warnings.push("ADMIN_KEY not set: the admin dashboard is disabled.");
+    warnings.push(
+      hosted
+        ? "ADMIN_KEY not set: nobody can approve developer signups (HOSTED_MODE)."
+        : "ADMIN_KEY not set: the admin dashboard is disabled.",
+    );
   }
 
   const config: Config = {
@@ -127,7 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     production,
     databasePath: env.DATABASE_PATH ?? "./data/osswasm.db",
     jwtSecret,
-    playerTokenTtl: int(env.PLAYER_TOKEN_TTL_SECONDS, 60 * 60 * 24 * 30),
+    playerTokenTtl: int(env.PLAYER_TOKEN_TTL_SECONDS, hosted ? 3600 : 60 * 60 * 24 * 30),
     serverKeys,
     serverTtl: int(env.SERVER_TTL_SECONDS, 30),
     joinTicketTtl: int(env.JOIN_TICKET_TTL_SECONDS, 60),
@@ -147,6 +169,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     relayMaxTotal: int(env.RELAY_MAX_TOTAL, 2000),
     relayMaxPps: int(env.RELAY_MAX_PPS, 1000),
     relayAllow: list(env.RELAY_ALLOW) ?? [],
+    hostedMode: hosted,
+    devMaxGames: int(env.DEV_MAX_GAMES, 5),
+    devSignupPerHour: int(env.DEV_SIGNUP_PER_HOUR, 5),
+    quotaMaxServers: int(env.QUOTA_MAX_SERVERS, 10),
+    quotaMaxPlayers: int(env.QUOTA_MAX_PLAYERS, 10000),
+    quotaMaxSaveBytesTotal: int(env.QUOTA_MAX_SAVE_BYTES_TOTAL, 100 * 1024 * 1024),
+    quotaRequestsPerMinute: int(env.QUOTA_REQUESTS_PER_MINUTE, 600),
     ...overrides,
   };
   if (!overrides.publicUrl) {

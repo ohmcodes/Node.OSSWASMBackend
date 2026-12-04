@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { randomToken } from "../auth.js";
+import { countPlayers } from "../data.js";
 import { now } from "../db.js";
+import { quotasFor } from "../game.js";
 import { sanitizeDisplayName } from "../names.js";
+import { issueLogin, type PlayerRow } from "../session.js";
 
 /**
  * itch.io login (OAuth authorization code + PKCE, no client secret).
@@ -19,16 +22,12 @@ import { sanitizeDisplayName } from "../names.js";
 
 type Pending = {
   pollId: string;
+  /** The game that started this login; the player is created in it and nowhere else. */
+  gameId: string;
   verifier: string;
   expiresAt: number;
   result?: { status: "done"; body: object } | { status: "error"; message: string };
 };
-
-interface PlayerRow {
-  id: string;
-  display_name: string;
-  created_at: number;
-}
 
 const PROVIDER = "itch";
 
@@ -60,26 +59,20 @@ export default async function itchRoutes(app: FastifyInstance) {
   sweeper.unref();
   app.addHook("onClose", async () => clearInterval(sweeper));
 
-  const findIdentity = db.prepare("SELECT player_id FROM identities WHERE provider = ? AND subject = ?");
-  const findPlayer = db.prepare("SELECT id, display_name, created_at FROM players WHERE id = ?");
+  const findIdentity = db.prepare("SELECT player_id FROM identities WHERE game_id = ? AND provider = ? AND subject = ?");
+  const findPlayer = db.prepare("SELECT id, display_name, created_at FROM players WHERE game_id = ? AND id = ?");
   const insertPlayer = db.prepare(
-    "INSERT INTO players (id, display_name, device_hash, created_at, last_seen_at) VALUES (?, ?, NULL, ?, ?)",
+    "INSERT INTO players (id, game_id, display_name, device_hash, created_at, last_seen_at) VALUES (?, ?, ?, NULL, ?, ?)",
   );
-  const insertIdentity = db.prepare("INSERT INTO identities (provider, subject, player_id, created_at) VALUES (?, ?, ?, ?)");
-  const touch = db.prepare("UPDATE players SET last_seen_at = ? WHERE id = ?");
-
-  const issue = (row: PlayerRow) => ({
-    token: app.jwt.sign({ typ: "player", sub: row.id, name: row.display_name }, { expiresIn: config.playerTokenTtl }),
-    expiresIn: config.playerTokenTtl,
-    player: { id: row.id, displayName: row.display_name, createdAt: row.created_at },
-  });
+  const insertIdentity = db.prepare("INSERT INTO identities (game_id, provider, subject, player_id, created_at) VALUES (?, ?, ?, ?, ?)");
+  const touch = db.prepare("UPDATE players SET last_seen_at = ? WHERE game_id = ? AND id = ?");
 
   /** Which login providers this backend offers. Guest is always on. */
   app.get("/v1/auth/providers", async () => ({
     providers: [{ name: "guest", label: "Guest" }, ...(config.itchClientId ? [{ name: PROVIDER, label: "itch.io" }] : [])],
   }));
 
-  app.post("/v1/auth/itch/start", async (_request, reply) => {
+  app.post("/v1/auth/itch/start", async (request, reply) => {
     if (!config.itchClientId) {
       return reply.code(501).send({ error: "provider_disabled", message: "itch.io login is not configured (ITCH_CLIENT_ID)." });
     }
@@ -89,7 +82,7 @@ export default async function itchRoutes(app: FastifyInstance) {
     const state = randomToken(24);
     const verifier = randomToken(32); // 64 characters: inside the 43-128 PKCE limit
     const pollId = randomToken(24);
-    pending.set(state, { pollId, verifier, expiresAt: now() + config.itchLoginTtl * 1000 });
+    pending.set(state, { pollId, gameId: request.gameId, verifier, expiresAt: now() + config.itchLoginTtl * 1000 });
     byPollId.set(pollId, state);
 
     const url = new URL(config.itchAuthorizeUrl);
@@ -106,8 +99,8 @@ export default async function itchRoutes(app: FastifyInstance) {
   app.get<{ Params: { pollId: string } }>("/v1/auth/itch/status/:pollId", async (request, reply) => {
     const state = byPollId.get(request.params.pollId);
     const entry = state ? pending.get(state) : undefined;
-    if (!state || !entry || entry.expiresAt < now()) {
-      if (state) drop(state);
+    if (!state || !entry || entry.expiresAt < now() || entry.gameId !== request.gameId) {
+      if (state && (!entry || entry.expiresAt < now())) drop(state);
       return reply.code(404).send({ error: "not_found", message: "Unknown or expired login. Start again." });
     }
     if (!entry.result) return { status: "pending" };
@@ -143,19 +136,22 @@ export default async function itchRoutes(app: FastifyInstance) {
     if (user?.id === undefined || user.id === null) throw new Error("The itch.io profile has no user id.");
     const subject = String(user.id);
 
-    const known = findIdentity.get(PROVIDER, subject) as { player_id: string } | undefined;
+    const gameId = entry.gameId;
+    const known = findIdentity.get(gameId, PROVIDER, subject) as { player_id: string } | undefined;
     if (known) {
-      touch.run(now(), known.player_id);
-      const row = findPlayer.get(known.player_id) as PlayerRow | undefined;
+      touch.run(now(), gameId, known.player_id);
+      const row = findPlayer.get(gameId, known.player_id) as PlayerRow | undefined;
       if (row) return row;
     }
+    const quotas = quotasFor(app, gameId);
+    if (quotas && countPlayers(db, gameId) >= quotas.maxPlayers) throw new Error("This game has reached its player limit.");
     const id = randomUUID();
     const t = now();
     const name = sanitizeDisplayName(user.display_name || user.username || "") || `itch-${subject}`;
     db.exec("BEGIN");
     try {
-      insertPlayer.run(id, name, t, t);
-      insertIdentity.run(PROVIDER, subject, id, t);
+      insertPlayer.run(id, gameId, name, t, t);
+      insertIdentity.run(gameId, PROVIDER, subject, id, t);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -181,7 +177,9 @@ export default async function itchRoutes(app: FastifyInstance) {
       }
       try {
         const row = await finish(code, entry);
-        entry.result = { status: "done", body: issue(row) };
+        const login = issueLogin(app, entry.gameId, row);
+        if (!login) throw new Error("This player is blocked in this game.");
+        entry.result = { status: "done", body: login };
         return page("Logged in", `Welcome, ${row.display_name}! You can close this window and return to the game.`, true);
       } catch (err) {
         app.log.warn({ err }, "itch.io login failed");

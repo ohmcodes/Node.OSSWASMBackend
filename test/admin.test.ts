@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
@@ -206,7 +208,42 @@ describe("dashboard files", () => {
     expect((await get("/admin/css/dashboard.css")).headers["content-type"]).toContain("text/css");
     expect((await get("/admin/../package.json")).statusCode).toBe(404);
     expect((await get("/admin/%2e%2e/package.json")).statusCode).toBe(404);
-    expect((await get("/admin/js/nope.js")).statusCode).toBe(404);
-    expect((await get("/admin/..%5Cpackage.json")).statusCode).toBe(404);
+    expect((await get("/admin/js/nope.js")).statusCode).toBe(404);    expect((await get("/admin/..%5Cpackage.json")).statusCode).toBe(404);
+  });
+});
+
+describe("dashboard files: developers area", () => {
+  const publicDir = join(process.cwd(), "public");
+  const files = ["index.html", "js/app.js", "js/theme.js", "css/dashboard.css"];
+
+  it("serves the developers code with the unchanged CSP", async () => {
+    const page = await get("/admin/");
+    expect(page.headers["content-security-policy"]).toBe(
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+    expect(page.headers["content-security-policy"]).toContain("script-src 'self'; style-src 'self'");
+    expect(page.headers["content-security-policy"]).not.toContain("unsafe-inline");
+    expect(page.body).toContain('data-view="developers"');
+    const js = await get("/admin/js/app.js");
+    expect(js.statusCode).toBe(200);
+    expect(js.body).toContain("/v1/admin/developers");
+    expect(js.body).toContain("/v1/admin/audit");
+  });
+
+  it("index.html has no inline script, inline style or style attributes", () => {
+    const html = readFileSync(join(publicDir, "index.html"), "utf8");
+    expect(html).not.toMatch(/<script(?![^>]*\ssrc=)/);
+    expect(html).not.toMatch(/<style[\s>]/i);
+    expect(html).not.toMatch(/\sstyle\s*=/i);
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i);
+  });
+
+  it("the dashboard never uses innerHTML and public/ has no external URLs", () => {
+    for (const f of files) {
+      const text = readFileSync(join(publicDir, f), "utf8");
+      expect(text, f).not.toMatch(/https?:\/\/(?!www\.w3\.org\/)/);
+      if (f === "js/app.js") expect(text).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+    }
   });
 });

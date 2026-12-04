@@ -7,21 +7,22 @@ export type Db = DatabaseSync;
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS players (
   id            TEXT PRIMARY KEY,
+  game_id       TEXT NOT NULL DEFAULT 'default',
   display_name  TEXT NOT NULL,
-  device_hash   TEXT UNIQUE,
+  device_hash   TEXT,
   created_at    INTEGER NOT NULL,
   last_seen_at  INTEGER NOT NULL
 );
 
 -- External logins (itch.io, later Discord/Google/...): one provider account maps to one player.
 CREATE TABLE IF NOT EXISTS identities (
+  game_id     TEXT NOT NULL DEFAULT 'default',
   provider    TEXT NOT NULL,
   subject     TEXT NOT NULL,
   player_id   TEXT NOT NULL REFERENCES players(id),
   created_at  INTEGER NOT NULL,
-  PRIMARY KEY (provider, subject)
+  PRIMARY KEY (game_id, provider, subject)
 );
-CREATE INDEX IF NOT EXISTS identities_player ON identities(player_id);
 
 CREATE TABLE IF NOT EXISTS servers (
   id              TEXT PRIMARY KEY,
@@ -37,9 +38,10 @@ CREATE TABLE IF NOT EXISTS servers (
   state           TEXT NOT NULL DEFAULT 'open',
   metadata        TEXT NOT NULL DEFAULT '{}',
   created_at      INTEGER NOT NULL,
-  last_heartbeat  INTEGER NOT NULL
+  last_heartbeat  INTEGER NOT NULL,
+  game_id         TEXT NOT NULL DEFAULT 'default',
+  key_id          TEXT
 );
-CREATE INDEX IF NOT EXISTS servers_heartbeat ON servers(last_heartbeat);
 
 CREATE TABLE IF NOT EXISTS used_tickets (
   jti         TEXT PRIMARY KEY,
@@ -47,13 +49,13 @@ CREATE TABLE IF NOT EXISTS used_tickets (
 );
 
 CREATE TABLE IF NOT EXISTS scores (
+  game_id     TEXT NOT NULL DEFAULT 'default',
   board       TEXT NOT NULL,
   player_id   TEXT NOT NULL REFERENCES players(id),
   score       REAL NOT NULL,
   updated_at  INTEGER NOT NULL,
-  PRIMARY KEY (board, player_id)
+  PRIMARY KEY (game_id, board, player_id)
 );
-CREATE INDEX IF NOT EXISTS scores_rank ON scores(board, score DESC, updated_at ASC);
 
 -- Achievements are data: the game publishes its list, the backend evaluates the conditions generically.
 CREATE TABLE IF NOT EXISTS achievement_defs (
@@ -97,23 +99,169 @@ CREATE TABLE IF NOT EXISTS admin_2fa (
 );
 
 CREATE TABLE IF NOT EXISTS saves (
+  game_id     TEXT NOT NULL DEFAULT 'default',
   player_id   TEXT NOT NULL REFERENCES players(id),
   slot        TEXT NOT NULL,
   data        TEXT NOT NULL,
   updated_at  INTEGER NOT NULL,
-  PRIMARY KEY (player_id, slot)
+  PRIMARY KEY (game_id, player_id, slot)
+);
+
+-- Hosted mode: developer accounts (approved by the operator), their games and per-game credentials.
+CREATE TABLE IF NOT EXISTS developers (
+  id             TEXT PRIMARY KEY,
+  email          TEXT NOT NULL UNIQUE,
+  password_hash  TEXT NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'pending',
+  created_at     INTEGER NOT NULL,
+  decided_at     INTEGER,
+  note           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS games (
+  id            TEXT PRIMARY KEY,
+  developer_id  TEXT REFERENCES developers(id),
+  name          TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'active',
+  quotas        TEXT NOT NULL DEFAULT '{}',
+  created_at    INTEGER NOT NULL
+);
+
+-- Only the SHA-256 of a key is stored; the secret is shown once at creation.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id            TEXT PRIMARY KEY,
+  game_id       TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  prefix        TEXT NOT NULL,
+  key_hash      TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  expires_at    INTEGER,
+  revoked_at    INTEGER,
+  last_used_at  INTEGER
+);
+
+-- Per-install credential (one per player and game); refreshes the short access token.
+CREATE TABLE IF NOT EXISTS installs (
+  id            TEXT PRIMARY KEY,
+  game_id       TEXT NOT NULL,
+  player_id     TEXT NOT NULL,
+  secret_hash   TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  last_used_at  INTEGER,
+  revoked_at    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  at      INTEGER NOT NULL,
+  actor   TEXT NOT NULL,
+  action  TEXT NOT NULL,
+  target  TEXT NOT NULL DEFAULT '',
+  detail  TEXT NOT NULL DEFAULT '{}'
 );
 `;
 
-export function openDb(path: string): Db {
+// Created after the migration so they can reference the game_id columns of rebuilt tables.
+const INDEXES = `
+CREATE UNIQUE INDEX IF NOT EXISTS players_device ON players(game_id, device_hash);
+CREATE INDEX IF NOT EXISTS players_game ON players(game_id);
+CREATE INDEX IF NOT EXISTS identities_player ON identities(player_id);
+CREATE INDEX IF NOT EXISTS servers_heartbeat ON servers(last_heartbeat);
+CREATE INDEX IF NOT EXISTS servers_game ON servers(game_id);
+CREATE INDEX IF NOT EXISTS scores_rank ON scores(game_id, board, score DESC, updated_at ASC);
+CREATE INDEX IF NOT EXISTS saves_game ON saves(game_id);
+CREATE UNIQUE INDEX IF NOT EXISTS api_keys_hash ON api_keys(key_hash);
+CREATE INDEX IF NOT EXISTS api_keys_game ON api_keys(game_id);
+CREATE INDEX IF NOT EXISTS games_developer ON games(developer_id);
+CREATE UNIQUE INDEX IF NOT EXISTS installs_player ON installs(game_id, player_id);
+CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
+`;
+
+const hasColumn = (db: Db, table: string, column: string): boolean =>
+  (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+
+/**
+ * Databases created before game scoping: SQLite cannot change a primary key, so the four player-owned tables are
+ * rebuilt (create new, copy with game_id 'default', drop, rename) in one transaction. Only runs for the old shape.
+ */
+function migrate(db: Db): void {
+  if (!hasColumn(db, "servers", "game_id")) {
+    db.exec("ALTER TABLE servers ADD COLUMN game_id TEXT NOT NULL DEFAULT 'default'");
+  }
+  if (!hasColumn(db, "servers", "key_id")) db.exec("ALTER TABLE servers ADD COLUMN key_id TEXT");
+
+  if (hasColumn(db, "players", "game_id") && hasColumn(db, "identities", "game_id") && hasColumn(db, "scores", "game_id") && hasColumn(db, "saves", "game_id")) return;
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.exec("BEGIN");
+  try {
+    if (!hasColumn(db, "players", "game_id")) {
+      db.exec(`
+        CREATE TABLE players_new (
+          id TEXT PRIMARY KEY, game_id TEXT NOT NULL DEFAULT 'default', display_name TEXT NOT NULL,
+          device_hash TEXT, created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL);
+        INSERT INTO players_new (id, game_id, display_name, device_hash, created_at, last_seen_at)
+          SELECT id, 'default', display_name, device_hash, created_at, last_seen_at FROM players;
+        DROP TABLE players;
+        ALTER TABLE players_new RENAME TO players;`);
+    }
+    if (!hasColumn(db, "identities", "game_id")) {
+      db.exec(`
+        CREATE TABLE identities_new (
+          game_id TEXT NOT NULL DEFAULT 'default', provider TEXT NOT NULL, subject TEXT NOT NULL,
+          player_id TEXT NOT NULL REFERENCES players(id), created_at INTEGER NOT NULL,
+          PRIMARY KEY (game_id, provider, subject));
+        INSERT INTO identities_new (game_id, provider, subject, player_id, created_at)
+          SELECT 'default', provider, subject, player_id, created_at FROM identities;
+        DROP TABLE identities;
+        ALTER TABLE identities_new RENAME TO identities;`);
+    }
+    if (!hasColumn(db, "scores", "game_id")) {
+      db.exec(`
+        CREATE TABLE scores_new (
+          game_id TEXT NOT NULL DEFAULT 'default', board TEXT NOT NULL, player_id TEXT NOT NULL REFERENCES players(id),
+          score REAL NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (game_id, board, player_id));
+        INSERT INTO scores_new (game_id, board, player_id, score, updated_at)
+          SELECT 'default', board, player_id, score, updated_at FROM scores;
+        DROP TABLE scores;
+        ALTER TABLE scores_new RENAME TO scores;`);
+    }
+    if (!hasColumn(db, "saves", "game_id")) {
+      db.exec(`
+        CREATE TABLE saves_new (
+          game_id TEXT NOT NULL DEFAULT 'default', player_id TEXT NOT NULL REFERENCES players(id), slot TEXT NOT NULL,
+          data TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (game_id, player_id, slot));
+        INSERT INTO saves_new (game_id, player_id, slot, data, updated_at)
+          SELECT 'default', player_id, slot, data, updated_at FROM saves;
+        DROP TABLE saves;
+        ALTER TABLE saves_new RENAME TO saves;`);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+
+export interface OpenOptions {
+  /** Add the built-in 'default' game row (self-host mode). */
+  seedDefaultGame?: boolean;
+}
+
+export function openDb(path: string, options: OpenOptions = {}): Db {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  // Old databases already have the old tables: the CREATE ... IF NOT EXISTS below leaves them alone and migrate() fixes them.
   db.exec(SCHEMA);
-  // Databases created before achievements existed: servers learn their game from the key they registered with.
-  const cols = db.prepare("PRAGMA table_info(servers)").all() as { name: string }[];
-  if (!cols.some((c) => c.name === "game_id")) {
-    db.exec("ALTER TABLE servers ADD COLUMN game_id TEXT NOT NULL DEFAULT 'default'");
+  migrate(db);
+  db.exec(INDEXES);
+  if (options.seedDefaultGame !== false) {
+    db.prepare("INSERT OR IGNORE INTO games (id, developer_id, name, status, quotas, created_at) VALUES ('default', NULL, 'default', 'active', '{}', ?)").run(Date.now());
   }
   return db;
 }

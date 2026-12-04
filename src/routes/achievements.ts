@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { type PlayerClaims, safeEqual, serverTokenHeader, sha256 } from "../auth.js";
+import { playerClaims, safeEqual, serverTokenHeader, sha256 } from "../auth.js";
 import { splitKey } from "../config.js";
+import { playerInGame } from "../data.js";
 import { now } from "../db.js";
+import { lookupKey, serverKeyOk, touchKey } from "../secrets.js";
 
 /**
  * Data-driven achievements. The game publishes its list (PUT, developer key); the backend never contains game
@@ -94,6 +96,14 @@ function progressOf(c: Condition, stats: Map<string, number>): { current: number
 export default async function achievementRoutes(app: FastifyInstance) {
   const { db, config } = app;
 
+  // Hosted: the game in the URL must be the game of the request (X-Game-Id); the data below is keyed by the URL game.
+  app.addHook("onRequest", async (request, reply) => {
+    const gameId = (request.params as { gameId?: string } | undefined)?.gameId;
+    if (config.hostedMode && gameId !== undefined && gameId !== request.gameId) {
+      return reply.code(403).send({ error: "wrong_game", message: "The game in the URL does not match X-Game-Id." });
+    }
+  });
+
   const gameParams = {
     type: "object",
     required: ["gameId"],
@@ -106,7 +116,6 @@ export default async function achievementRoutes(app: FastifyInstance) {
   const insertDef = db.prepare(`
     INSERT INTO achievement_defs (game_id, id, title, description, icon, hidden, points, condition, sort, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  const playerExists = db.prepare("SELECT 1 FROM players WHERE id = ?");
   const getStats = db.prepare("SELECT stat, value FROM player_stats WHERE game_id = ? AND player_id = ?");
   const upsertStat = db.prepare(`
     INSERT INTO player_stats (game_id, player_id, stat, value) VALUES (?, ?, ?, ?)
@@ -119,7 +128,7 @@ export default async function achievementRoutes(app: FastifyInstance) {
       SELECT player_id FROM player_stats WHERE game_id = ?
       UNION SELECT player_id FROM player_achievements WHERE game_id = ?)`);
   const countUnlocks = db.prepare("SELECT achievement_id AS id, COUNT(*) AS n FROM player_achievements WHERE game_id = ? GROUP BY achievement_id");
-  const serverRow = db.prepare("SELECT token_hash, game_id FROM servers WHERE id = ?");
+  const serverRow = db.prepare("SELECT token_hash, game_id, key_id FROM servers WHERE id = ?");
 
   const statsOf = (gameId: string, playerId: string) => {
     const map = new Map<string, number>();
@@ -148,8 +157,8 @@ export default async function achievementRoutes(app: FastifyInstance) {
   const requireGameServer = async (request: FastifyRequest<{ Params: { gameId: string } }>, reply: FastifyReply) => {
     const id = request.headers["x-server-id"];
     const token = serverTokenHeader(request);
-    const row = typeof id === "string" ? (serverRow.get(id) as { token_hash: string; game_id: string } | undefined) : undefined;
-    if (!row || !token || !safeEqual(sha256(token), row.token_hash)) {
+    const row = typeof id === "string" ? (serverRow.get(id) as { token_hash: string; game_id: string; key_id: string | null } | undefined) : undefined;
+    if (!row || !token || !safeEqual(sha256(token), row.token_hash) || !serverKeyOk(db, config.hostedMode, row.key_id)) {
       return reply.code(401).send({ error: "unauthorized", message: "Bad server credentials (x-server-id, x-server-token)." });
     }
     if (row.game_id !== request.params.gameId) {
@@ -202,11 +211,21 @@ export default async function achievementRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const raw = request.headers["x-dev-key"];
-      const entry = typeof raw === "string" && raw ? config.devKeys.find((k) => safeEqual(splitKey(k).key, raw) || safeEqual(k, raw)) : undefined;
-      if (!entry) return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-dev-key." });
       const { gameId } = request.params;
-      if (splitKey(entry).gameId !== gameId) {
-        return reply.code(403).send({ error: "forbidden", message: "This developer key belongs to another game." });
+      if (config.hostedMode) {
+        // Hosted: database keys of kind "dev", bound to one game.
+        const key = lookupKey(db, typeof raw === "string" ? raw : undefined, "dev");
+        if (!key) return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-dev-key." });
+        if (key.game_id !== gameId) {
+          return reply.code(403).send({ error: "forbidden", message: "This developer key belongs to another game." });
+        }
+        touchKey(db, key);
+      } else {
+        const entry = typeof raw === "string" && raw ? config.devKeys.find((k) => safeEqual(splitKey(k).key, raw) || safeEqual(k, raw)) : undefined;
+        if (!entry) return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-dev-key." });
+        if (splitKey(entry).gameId !== gameId) {
+          return reply.code(403).send({ error: "forbidden", message: "This developer key belongs to another game." });
+        }
       }
 
       const seen = new Set<string>();
@@ -250,12 +269,7 @@ export default async function achievementRoutes(app: FastifyInstance) {
       const { gameId } = request.params;
       let playerId: string | undefined;
       if (request.headers.authorization) {
-        try {
-          const claims = await request.jwtVerify<PlayerClaims>();
-          if (claims.typ === "player") playerId = claims.sub;
-        } catch {
-          /* anonymous read */
-        }
+        playerId = (await playerClaims(request))?.sub; // anonymous read when the token is missing, invalid or for another game
       }
       const unlocked = new Map<string, number>();
       let stats: Map<string, number> | undefined;
@@ -307,7 +321,7 @@ export default async function achievementRoutes(app: FastifyInstance) {
       if ((delta === undefined) === (value === undefined)) {
         return reply.code(400).send({ error: "bad_request", message: "Send exactly one of delta or value." });
       }
-      if (!playerExists.get(playerId)) return reply.code(404).send({ error: "player_not_found" });
+      if (!playerInGame(db, request.gameId, playerId)) return reply.code(404).send({ error: "player_not_found" });
 
       const defs = listDefs.all(gameId) as unknown as DefRow[];
       const known = new Set<string>();
@@ -342,7 +356,7 @@ export default async function achievementRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { gameId, id } = request.params;
       if (!getDef.get(gameId, id)) return reply.code(404).send({ error: "unknown_achievement", message: `"${id}" is not in the published list.` });
-      if (!playerExists.get(request.body.playerId)) return reply.code(404).send({ error: "player_not_found" });
+      if (!playerInGame(db, request.gameId, request.body.playerId)) return reply.code(404).send({ error: "player_not_found" });
       const unlocked = award(gameId, request.body.playerId, [id]);
       return { id, newlyUnlocked: unlocked.length > 0 };
     },

@@ -1,5 +1,5 @@
 /* OSS WASM admin dashboard. No dependencies except the bundled qrcode.js (used once, for 2FA enrollment).
-   Every value from the API is written with textContent, never innerHTML. */
+   Every value from the API is written with textContent, never as markup. */
 (function () {
   "use strict";
 
@@ -56,7 +56,15 @@
     box: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
     pulse: "M3 12h4l3-8 4 16 3-8h4",
     plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4",
-    inbox: "M3 13l3-8h12l3 8M3 13v6h18v-6M3 13h5l1 2h6l1-2h5"
+    inbox: "M3 13l3-8h12l3 8M3 13v6h18v-6M3 13h5l1 2h6l1-2h5",
+    code: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",
+    pause: "M8 5v14M16 5v14",
+    play: "M7 4l13 8-13 8z",
+    edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+    refresh: "M20 11a8 8 0 1 0-2 5.5M20 4v7h-7",
+    list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+    game: "M6 8h12a4 4 0 0 1 4 4v2a3 3 0 0 1-5 2l-1-1H8l-1 1a3 3 0 0 1-5-2v-2a4 4 0 0 1 4-4zM7 10.5v3M5.5 12h3M16 11.5h.01M18 13h.01",
+    shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"
   };
   function icon(name) { return s("svg", { "class": "ic", viewBox: "0 0 24 24" }, s("path", { d: ICONS[name] })); }
 
@@ -149,6 +157,14 @@
   var query = "";
   var timer = null;
   var busy = false;
+  var again = false;         // a refresh was requested while one was running
+  var gameFilter = "";       // hosted mode: narrow Overview / Servers / Clients to one game
+  var DEV_KEYS = { developers: "devs", games: "games", audit: "audit" };
+  var dev = {                // hosted mode: Developers view
+    sub: "developers", status: "pending", limit: 100, gameQuery: "",
+    devs: null, games: null, audit: null, defaults: null,
+    loading: false, error: "", pending: 0, seq: 0
+  };
 
   // ---- api --------------------------------------------------------------------------------------
   function api(path, opts) {
@@ -297,6 +313,7 @@
     try { sessionStorage.setItem(TOKEN_KEY, t); } catch (e) { /* ignore */ }
     $("#login").hidden = true; $("#app").hidden = false;
     data = null; samples = [];
+    gameFilter = ""; dev.devs = dev.games = dev.audit = null; dev.pending = 0; dev.error = "";
     buildViews(); selectView(viewFromHash() || "overview");
     refresh(true); startPolling();
   }
@@ -312,22 +329,30 @@
   document.addEventListener("visibilitychange", function () { if (!document.hidden && token) refresh(); });
 
   function refresh() {
-    if (busy || !token) return Promise.resolve();
+    if (!token) return Promise.resolve();
+    if (busy) { again = true; return Promise.resolve(); }
     busy = true;
     var since = samples.length ? samples[samples.length - 1].t : 0;
     return Promise.all([
-      api("/v1/admin/overview"),
+      api("/v1/admin/overview" + (gameFilter ? "?gameId=" + encodeURIComponent(gameFilter) : "")),
       api("/v1/admin/metrics" + (since ? "?since=" + since : ""))
     ]).then(function (r) {
       data = r[0];
       samples = samples.concat(r[1].samples).slice(-360);
       setLive(true); $("#banner").hidden = true;
       render();
+      if (data.hostedMode) {
+        loadPending();
+        if (view === "developers" && !dialogOpen()) loadDev(true);
+      }
     }).catch(function (err) {
       if (err.status === 401 || err.status === 503) return logout();
       setLive(false);
       var b = $("#banner"); b.textContent = err.message || "Backend unreachable"; b.hidden = false;
-    }).then(function () { busy = false; });
+    }).then(function () {
+      busy = false;
+      if (again) { again = false; refresh(); }
+    });
   }
   function setLive(ok) { $("#live").className = "live" + (ok ? "" : " off"); $("#live").title = ok ? "Live" : "Offline"; }
 
@@ -359,6 +384,7 @@
 
     el.clients = clear($("#view-clients"));
     el.system = clear($("#view-system"));
+    buildDevelopers();
   }
 
   function selectView(name) {
@@ -369,10 +395,11 @@
     Array.prototype.forEach.call(document.querySelectorAll(".view"), function (v) { v.hidden = v.dataset.view !== name; });
     if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
     render();
+    if (name === "developers" && data && data.hostedMode) loadDev(true);
   }
   function viewFromHash() {
     var v = location.hash.slice(1);
-    return ["overview", "servers", "clients", "system"].indexOf(v) >= 0 ? v : null;
+    return ["overview", "servers", "clients", "system", "developers"].indexOf(v) >= 0 ? v : null;
   }
 
   function col(key) { return samples.map(function (x) { return x[key]; }); }
@@ -380,14 +407,37 @@
 
   function render() {
     if (!data) return;
+    // The Developers tab exists only in hosted mode; self-host looks exactly as before.
+    $("#tabs [data-view=developers]").hidden = !data.hostedMode;
+    if (view === "developers" && !data.hostedMode) return selectView("overview");
     var live = data.servers.filter(function (x) { return x.alive; }).length;
     $("#ver").textContent = "v" + data.version;
     $("#tab-servers").textContent = live ? String(live) : "";
     $("#tab-clients").textContent = data.relay.connections ? String(data.relay.connections) : "";
+    $("#tab-developers").textContent = dev.pending ? String(dev.pending) : "";
+    renderGameFilter();
     if (view === "overview") renderOverview(live);
     else if (view === "servers") renderServers();
     else if (view === "clients") renderClients();
+    else if (view === "developers") { if (dev[DEV_KEYS[dev.sub]] === null && !dev.loading) loadDev(); }
     else renderSystem();
+  }
+
+  // Hosted mode: one game at a time in Overview / Servers / Clients (the API takes ?gameId=).
+  function renderGameFilter() {
+    var box = $("#game-filter");
+    clear(box);
+    var show = !!gameFilter && ["overview", "servers", "clients"].indexOf(view) >= 0;
+    box.hidden = !show;
+    if (!show) return;
+    var x = h("button", { "class": "btn sm icon", type: "button", title: "Clear filter", "aria-label": "Clear filter" }, icon("x"));
+    x.addEventListener("click", function () { setGameFilter(""); });
+    box.appendChild(h("span", { "class": "chip tag", title: "Game" }, icon("game"), h("span", { "class": "mono", text: gameFilter }), x));
+  }
+  function setGameFilter(id, next) {
+    gameFilter = id;
+    if (next) selectView(next); else render();
+    refresh();
   }
 
   function kpi(ic, label, value, unit, values, max) {
@@ -590,6 +640,312 @@
       ["Server TTL", data.config.serverTtl + " s"], ["itch.io login", data.config.itchLogin ? "on" : "off"],
       ["Client scores", data.config.clientScoreSubmit ? "on" : "off"], ["Public URL", data.config.publicUrl]])));
     el.system.appendChild(g);
+  }
+
+  // ---- hosted mode: Developers view -------------------------------------------------------------
+  // Only reachable when the overview says hostedMode. Every API value goes in through textContent.
+  var dv = {};
+  function dialogOpen() { return $("#confirm").open || $("#form-dlg").open; }
+  function when(ms) { return ms ? new Date(ms).toLocaleString() : "-"; }
+  function badge(status) { return h("span", { "class": "badge " + status, text: status }); }
+  function actionBtn(ic, title, cls, onclick) {
+    return h("button", { "class": "btn sm icon " + cls, type: "button", title: title, "aria-label": title, onclick: onclick }, icon(ic));
+  }
+  function limit2(used, max) { return num(used) + " / " + num(max); }
+
+  var toastTimer = null;
+  function toast(text) {
+    var t = $("#toast");
+    if (!t) { t = h("p", { id: "toast", "class": "toast", role: "status" }); document.body.appendChild(t); }
+    t.textContent = text; t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 3200);
+  }
+
+  /** Modal form. Resolves with {name: trimmed value} on OK, or null on cancel. opts.validate(values) returns an error text or "". */
+  function formDialog(o) {
+    var dlg = $("#form-dlg"), form = $("#form-dlg-form"), inputs = {};
+    clear(form);
+    form.appendChild(h("div", { "class": "dlg-title" + (o.danger ? " bad" : "") }, icon(o.icon || "check"), h("b", { text: o.title || "" })));
+    form.appendChild(h("p", { text: o.text }));
+    if (o.hint) form.appendChild(h("p", { "class": "muted small", text: o.hint }));
+    (o.fields || []).forEach(function (f) {
+      var isNum = f.type === "number";
+      var input = h("input", {
+        type: f.type || "text", name: f.name, placeholder: f.placeholder || "", maxlength: f.maxlength, min: f.min,
+        step: isNum ? "1" : null, inputmode: isNum ? "numeric" : null, autocomplete: "off", spellcheck: "false",
+        "aria-label": f.label, value: f.value
+      });
+      inputs[f.name] = input;
+      form.appendChild(h("label", { "class": "field" }, h("span", { text: f.label }), input));
+    });
+    var msg = h("p", { "class": "login-msg", role: "alert" });
+    form.appendChild(msg);
+    var cancel = h("button", { "class": "btn", type: "button", title: "Cancel", "aria-label": "Cancel" }, icon("x"));
+    cancel.addEventListener("click", function () { dlg.close("cancel"); });
+    var ok = h("button", { "class": "btn " + (o.danger ? "danger fill" : "primary"), type: "submit", value: "ok", title: "Confirm", "aria-label": "Confirm" }, icon("check"));
+    form.appendChild(h("div", { "class": "row end" }, cancel, ok));
+    function read() { var v = {}; Object.keys(inputs).forEach(function (k) { v[k] = inputs[k].value.trim(); }); return v; }
+    form.onsubmit = function (e) {
+      var m = o.validate ? o.validate(read()) : "";
+      if (m) { e.preventDefault(); msg.textContent = m; }
+    };
+    return new Promise(function (resolve) {
+      dlg.addEventListener("close", function onClose() {
+        dlg.removeEventListener("close", onClose);
+        resolve(dlg.returnValue === "ok" ? read() : null);
+      });
+      dlg.returnValue = "cancel";
+      dlg.showModal();
+      (inputs[Object.keys(inputs)[0]] || ok).focus();
+    });
+  }
+
+  function loadPending() {
+    return api("/v1/admin/developers?status=pending").then(function (r) {
+      dev.pending = r.developers.length;
+      $("#tab-developers").textContent = dev.pending ? String(dev.pending) : "";
+    }).catch(function (err) { if (err.status === 401 || err.status === 503) logout(); });
+  }
+
+  function loadDev(silent) {
+    if (!token) return Promise.resolve();
+    var sub = dev.sub, path;
+    if (sub === "developers") path = "/v1/admin/developers" + (dev.status ? "?status=" + dev.status : "");
+    else if (sub === "games") path = "/v1/admin/games";
+    else path = "/v1/admin/audit?limit=" + dev.limit;
+    var seq = ++dev.seq;
+    dev.loading = true;
+    if (!silent) renderDevelopers();
+    return api(path).then(function (r) {
+      if (seq !== dev.seq) return;
+      dev.loading = false; dev.error = "";
+      if (sub === "developers") dev.devs = r.developers;
+      else if (sub === "games") { dev.games = r.games; dev.defaults = r.defaults || null; }
+      else dev.audit = r.entries;
+      renderDevelopers();
+    }).catch(function (err) {
+      if (err.status === 401 || err.status === 503) return logout();
+      if (seq !== dev.seq) return;
+      dev.loading = false; dev.error = err.message || "Failed";
+      renderDevelopers();
+    });
+  }
+
+  function buildDevelopers() {
+    var root = clear($("#view-developers"));
+    var subs = [["developers", "code", "Developers"], ["games", "game", "Games"], ["audit", "shield", "Audit"]];
+    dv.subs = subs.map(function (x) { return x[0]; });
+    dv.seg = subs.map(function (x) {
+      var b = h("button", { type: "button", title: x[2], "aria-pressed": "false" }, icon(x[1]), h("span", { text: x[2] }));
+      b.addEventListener("click", function () {
+        dev.sub = x[0]; dev.error = "";
+        renderDevelopers();
+        loadDev(dev[DEV_KEYS[x[0]]] !== null);
+      });
+      return b;
+    });
+
+    function chips(list, current, onPick) {
+      return list.map(function (it) {
+        var b = h("button", { "class": "chip", type: "button", "aria-pressed": "false", text: it[1] });
+        b.addEventListener("click", function () { onPick(it[0]); });
+        b.dataset.value = String(it[0]);
+        return b;
+      });
+    }
+    function refreshBtn() {
+      return h("button", { "class": "btn icon", type: "button", title: "Refresh", "aria-label": "Refresh", onclick: function () { loadPending(); loadDev(dev[DEV_KEYS[dev.sub]] !== null); } }, icon("refresh"));
+    }
+    dv.statusChips = chips([["", "All"], ["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["suspended", "Suspended"]], dev.status, function (v) {
+      dev.status = v; dev.devs = null; loadDev();
+    });
+    var search = h("input", { type: "search", placeholder: "Game id, name, developer", "aria-label": "Filter games", value: dev.gameQuery, autocomplete: "off" });
+    search.addEventListener("input", function () { dev.gameQuery = search.value.toLowerCase(); renderDevelopers(); });
+    dv.limitChips = chips([[50, "50"], [100, "100"], [200, "200"]], dev.limit, function (v) {
+      dev.limit = Number(v); dev.audit = null; loadDev();
+    });
+    dv.bars = {
+      developers: h("div", { "class": "toolbar tight" }, dv.statusChips, refreshBtn()),
+      games: h("div", { "class": "toolbar tight" }, search, refreshBtn()),
+      audit: h("div", { "class": "toolbar tight" }, dv.limitChips, refreshBtn())
+    };
+    dv.body = h("div", { "class": "card scroll" });
+    root.appendChild(h("div", { "class": "toolbar" }, h("div", { "class": "seg", role: "group", "aria-label": "Section" }, dv.seg), dv.bars.developers, dv.bars.games, dv.bars.audit));
+    root.appendChild(dv.body);
+  }
+
+  function renderDevelopers() {
+    if (!dv.body) return;
+    dv.subs.forEach(function (name, i) {
+      dv.seg[i].setAttribute("aria-pressed", String(name === dev.sub));
+      dv.bars[name].hidden = name !== dev.sub;
+    });
+    dv.statusChips.forEach(function (c) { c.setAttribute("aria-pressed", String(c.dataset.value === dev.status)); });
+    dv.limitChips.forEach(function (c) { c.setAttribute("aria-pressed", String(c.dataset.value === String(dev.limit))); });
+    clear(dv.body);
+    var rows = dev[DEV_KEYS[dev.sub]];
+    if (dev.error) dv.body.appendChild(h("p", { "class": "banner", text: dev.error }));
+    if (rows === null) {
+      if (!dev.error) dv.body.appendChild(h("div", { "class": "empty loading" }, icon("pulse")));
+      return;
+    }
+    if (dev.sub === "developers") renderDevTable(rows);
+    else if (dev.sub === "games") renderGameTable(rows);
+    else renderAuditTable(rows);
+  }
+
+  function decide(d, action) {
+    var spec = {
+      approve: { title: "Approve", icon: "check", danger: false, hint: "" },
+      reject: { title: "Reject", icon: "x", danger: true, hint: "Their games are suspended." },
+      suspend: { title: "Suspend", icon: "pause", danger: true, hint: "Their games are suspended and they cannot sign in." }
+    }[action];
+    formDialog({
+      title: spec.title, icon: spec.icon, danger: spec.danger, text: d.email, hint: spec.hint,
+      fields: [{ name: "note", label: "Note", type: "text", maxlength: 500, placeholder: "Note (optional)" }]
+    }).then(function (vals) {
+      if (!vals) return;
+      return api("/v1/admin/developers/" + d.id + "/" + action, { method: "POST", body: vals.note ? { note: vals.note } : {} }).then(function (r) {
+        toast(spec.title + ": " + d.email + (r.gamesSuspended ? " (" + r.gamesSuspended + " games suspended)" : ""));
+        loadDev(true); loadPending();
+      });
+    }).catch(showError);
+  }
+
+  function renderDevTable(rows) {
+    if (!rows.length) { dv.body.appendChild(empty("code")); return; }
+    var table = h("table", { "class": "table" });
+    table.appendChild(h("thead", {}, h("tr", {},
+      h("th", { text: "Email" }), h("th", { text: "Status" }), h("th", { "class": "num", title: "Games" }, icon("game")),
+      h("th", { text: "Created" }), h("th", { text: "Decided" }), h("th"))));
+    var body = h("tbody");
+    rows.forEach(function (d) {
+      var acts = [];
+      if (d.status !== "approved") acts.push(actionBtn("check", "Approve", "ok", function () { decide(d, "approve"); }));
+      if (d.status === "pending") acts.push(actionBtn("x", "Reject", "danger", function () { decide(d, "reject"); }));
+      if (d.status === "approved") acts.push(actionBtn("pause", "Suspend", "danger", function () { decide(d, "suspend"); }));
+      body.appendChild(h("tr", { "class": "trow" },
+        h("td", {}, h("div", { "class": "name", text: d.email }), d.note ? h("div", { "class": "sub", title: d.note, text: d.note }) : null),
+        h("td", {}, badge(d.status)),
+        h("td", { "class": "num", text: num(d.games) }),
+        h("td", { text: when(d.createdAt) }), h("td", { text: when(d.decidedAt) }),
+        h("td", {}, h("div", { "class": "row end" }, acts))));
+    });
+    table.appendChild(body);
+    dv.body.appendChild(table);
+  }
+
+  function gameAction(g, action) {
+    var on = action === "activate";
+    formDialog({
+      title: on ? "Activate" : "Suspend", icon: on ? "play" : "pause", danger: !on, text: g.name + "  " + g.id,
+      hint: on ? "" : "Its servers and players are refused until it is activated."
+    }).then(function (vals) {
+      if (!vals) return;
+      return api("/v1/admin/games/" + encodeURIComponent(g.id) + "/" + action, { method: "POST" }).then(function () {
+        toast((on ? "Activated: " : "Suspended: ") + g.name);
+        loadDev(true);
+      });
+    }).catch(showError);
+  }
+
+  var QUOTA_FIELDS = [["maxServers", "Servers"], ["maxPlayers", "Players"], ["maxSaveBytesTotal", "Save bytes"], ["requestsPerMinute", "Requests / min"]];
+  function editQuotas(g) {
+    var def = dev.defaults || {};
+    formDialog({
+      title: "Quotas", icon: "edit", text: g.name + "  " + g.id, hint: "Empty = default.",
+      fields: QUOTA_FIELDS.map(function (k) {
+        var cur = g.quotas[k[0]];
+        return {
+          name: k[0], label: k[1], type: "number", min: 0,
+          placeholder: def[k[0]] !== undefined ? "Default " + num(def[k[0]]) : "Default",
+          value: cur !== def[k[0]] ? String(cur) : ""
+        };
+      }),
+      validate: function (v) {
+        for (var i = 0; i < QUOTA_FIELDS.length; i++) {
+          var t = v[QUOTA_FIELDS[i][0]];
+          if (t !== "" && (!/^\d{1,15}$/.test(t))) return QUOTA_FIELDS[i][1] + ": whole number, 0 or more";
+        }
+        return "";
+      }
+    }).then(function (vals) {
+      if (!vals) return;
+      var body = {};
+      QUOTA_FIELDS.forEach(function (k) { body[k[0]] = vals[k[0]] === "" ? null : Number(vals[k[0]]); });
+      return api("/v1/admin/games/" + encodeURIComponent(g.id) + "/quotas", { method: "PATCH", body: body }).then(function () {
+        toast("Quotas saved: " + g.name);
+        loadDev(true);
+      });
+    }).catch(showError);
+  }
+
+  function renderGameTable(all) {
+    var q = dev.gameQuery;
+    var rows = !q ? all : all.filter(function (g) {
+      return [g.id, g.name, g.developer ? g.developer.email : ""].join(" ").toLowerCase().indexOf(q) >= 0;
+    });
+    if (!rows.length) { dv.body.appendChild(empty("game")); return; }
+    var table = h("table", { "class": "table compact" });
+    table.appendChild(h("thead", {}, h("tr", {},
+      h("th", { text: "Game" }), h("th", { text: "Name" }), h("th", { text: "Developer" }), h("th", { text: "Status" }),
+      h("th", { "class": "num", title: "Servers used / limit" }, icon("server")),
+      h("th", { "class": "num", title: "Players used / limit" }, icon("users")),
+      h("th", { "class": "num", title: "Save data used / limit" }, icon("disk")),
+      h("th", { "class": "num", title: "Requests this minute / limit" }, icon("req")), h("th"))));
+    var body = h("tbody");
+    rows.forEach(function (g) {
+      var u = g.usage || {}, qt = g.quotas || {};
+      var acts = [
+        actionBtn("server", "Servers", "", function () { setGameFilter(g.id, "servers"); }),
+        actionBtn("users", "Clients", "", function () { setGameFilter(g.id, "clients"); }),
+        actionBtn("edit", "Edit quotas", "", function () { editQuotas(g); }),
+        g.status === "active"
+          ? actionBtn("pause", "Suspend", "danger", function () { gameAction(g, "suspend"); })
+          : actionBtn("play", "Activate", "ok", function () { gameAction(g, "activate"); })
+      ];
+      body.appendChild(h("tr", { "class": "trow" },
+        h("td", {}, h("div", { "class": "row center" }, h("span", { "class": "mono", text: g.id }),
+          actionBtn("copy", "Copy id", "", function () { copy(g.id); toast("Copied " + g.id); }))),
+        h("td", {}, h("div", { "class": "name", text: g.name })),
+        h("td", {}, g.developer ? h("div", { text: g.developer.email || "-" }) : h("span", { "class": "muted", text: "-" }),
+          g.developer && g.developer.status && g.developer.status !== "approved" ? h("div", { "class": "sub", text: g.developer.status }) : null),
+        h("td", {}, badge(g.status)),
+        h("td", { "class": "num", text: limit2(u.servers, qt.maxServers) }),
+        h("td", { "class": "num", text: limit2(u.players, qt.maxPlayers) }),
+        h("td", { "class": "num", text: bytes(u.saveBytes) + " / " + bytes(qt.maxSaveBytesTotal) }),
+        h("td", { "class": "num", text: limit2(u.requestsThisMinute, qt.requestsPerMinute) }),
+        h("td", {}, h("div", { "class": "row end" }, acts))));
+    });
+    table.appendChild(body);
+    dv.body.appendChild(table);
+  }
+
+  function detailText(d) {
+    if (d === null || d === undefined || d === "") return "";
+    if (typeof d !== "object") return String(d);
+    return Object.keys(d).filter(function (k) { return d[k] !== "" && d[k] !== null && d[k] !== undefined; }).map(function (k) {
+      var v = d[k];
+      return k + ": " + (typeof v === "object" ? JSON.stringify(v) : String(v));
+    }).join(", ");
+  }
+  function renderAuditTable(rows) {
+    if (!rows.length) { dv.body.appendChild(empty("inbox")); return; }
+    var table = h("table", { "class": "table" });
+    table.appendChild(h("thead", {}, h("tr", {}, h("th", { text: "Time" }), h("th", { text: "Actor" }), h("th", { text: "Action" }), h("th", { text: "Target" }), h("th", { text: "Detail" }))));
+    var body = h("tbody");
+    rows.forEach(function (e) {
+      var full = detailText(e.detail);
+      body.appendChild(h("tr", { "class": "trow" },
+        h("td", { "class": "nowrap", text: when(e.at) }),
+        h("td", { text: e.actor }),
+        h("td", { "class": "mono", text: e.action }),
+        h("td", { "class": "mono", text: e.target || "-" }),
+        h("td", { "class": "sub clip", title: full, text: full.length > 120 ? full.slice(0, 117) + "..." : full })));
+    });
+    table.appendChild(body);
+    dv.body.appendChild(table);
   }
 
   // ---- misc UI ----------------------------------------------------------------------------------

@@ -50,6 +50,10 @@ npm run dev        # http://localhost:3000, dev defaults: random JWT secret, ser
 | `MAX_SAVE_BYTES` | `1048576` | Max size of one save slot. |
 | `RATE_LIMIT_PER_MINUTE` | `300` | Per IP. |
 | `LOG_LEVEL` | `info` | |
+| `HOSTED_MODE` | `false` | `true` = public multi-tenant backend (developer accounts, per-game keys, quotas). See [docs/02-hosted-mode.md](docs/02-hosted-mode.md). `SERVER_KEYS` / `DEV_KEYS` are ignored then; player tokens last 1 h. |
+| `DEV_MAX_GAMES` / `DEV_SIGNUP_PER_HOUR` | `5` / `5` | Hosted: games per developer; signups per IP per hour. |
+| `QUOTA_MAX_SERVERS` / `QUOTA_MAX_PLAYERS` | `10` / `10000` | Hosted: per-game defaults (the operator can override per game). |
+| `QUOTA_MAX_SAVE_BYTES_TOTAL` / `QUOTA_REQUESTS_PER_MINUTE` | `104857600` / `600` | Hosted: total cloud-save bytes and requests per minute per game. |
 
 ## API (v1)
 
@@ -103,6 +107,15 @@ Entries of `SERVER_KEYS` / `DEV_KEYS` may be `gameId@key` (no `@` = game `defaul
 | PUT | `/v1/saves/:slot` | player | `{data}` (string, base64 for binary) → `{slot, updatedAt}` |
 | DELETE | `/v1/saves/:slot` | player | → 204 |
 
+### Games, install credential, hosted mode
+Every `/v1` request is about one game: send `X-Game-Id: <game id>` (public, not a secret). **Self-host: optional**, missing means game `default`. **Hosted: required** (except `/v1/dev/*`, `/v1/admin/*`, the itch callback). Optional `X-Build-Key` identifies a client build (hosted: required once the game has a build key). Player tokens carry the game and are rejected in any other game.
+
+| Method | Path | Auth | Body → Response |
+|---|---|---|---|
+| POST | `/v1/auth/refresh` | – | `{installId, secret}` → `{token, expiresIn, player}`. Guest and itch logins also return `install:{id, secret}` (secret shown once; a new login rotates it). |
+
+Hosted-only developer API (`/v1/dev/*`: signup, login, games, keys, usage, deletion) and operator API (`/v1/admin/developers`, `/games`, `/audit`): see **[docs/02-hosted-mode.md](docs/02-hosted-mode.md)**. Self-host with several games on one backend: send `X-Game-Id` from the clients of the non-default games (their servers register with `gameId@key`).
+
 ### Other
 `GET /health` → `{ok, version}`
 
@@ -117,6 +130,10 @@ Authenticator, Aegis, 1Password …), type the code, and store the 8 recovery co
 key + 6-digit code (or one recovery code). Sessions last 12 h. After 10 wrong attempts an IP is locked out for 5 minutes.
 The API (`/v1/admin/*`) accepts only the session token (`Authorization: Bearer`), never the key alone.
 
+With `HOSTED_MODE=true` a **Developers** tab appears: approve, reject or suspend developers (optional note), list games
+with usage, suspend or activate a game, edit its quotas, filter Overview/Servers/Clients to one game, and read the audit
+log. Details in `docs/02-hosted-mode.md`.
+
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/v1/admin/login` | `{key}` → `{step:"code", challenge}` or `{step:"enroll", enrollToken}` |
@@ -124,6 +141,7 @@ The API (`/v1/admin/*`) accepts only the session token (`Authorization: Bearer`)
 | GET / POST | `/v1/admin/2fa/setup` / `/2fa/enable` | enrollment: secret + `otpauth://` URI, then first code → `{token, recoveryCodes}` |
 | GET | `/v1/admin/overview` | servers, relay sessions, players, counts, system |
 | GET | `/v1/admin/metrics?since=<ms>` | samples every 10 s, last hour |
+| GET | `/v1/admin/overview?gameId=` | also `hostedMode` (the dashboard shows the **Developers** tab only when true) |
 | DELETE | `/v1/admin/servers/:id` · `/v1/admin/relay/:id` | remove a server (and disconnect its relay clients) · disconnect one relay client |
 
 ## License

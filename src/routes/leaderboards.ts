@@ -1,6 +1,9 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { type PlayerClaims, safeEqual, serverTokenHeader, sha256 } from "../auth.js";
+import { playerClaims, safeEqual, serverTokenHeader, sha256 } from "../auth.js";
+import { playerInGame } from "../data.js";
 import { now } from "../db.js";
+import { sameGame } from "../game.js";
+import { serverKeyOk } from "../secrets.js";
 
 const boardParams = {
   type: "object",
@@ -33,17 +36,16 @@ export default async function leaderboardRoutes(app: FastifyInstance) {
   const { db, config } = app;
 
   const upsert = db.prepare(`
-    INSERT INTO scores (board, player_id, score, updated_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT (board, player_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at
+    INSERT INTO scores (game_id, board, player_id, score, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (game_id, board, player_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at
     WHERE excluded.score > scores.score`);
-  const playerExists = db.prepare("SELECT 1 FROM players WHERE id = ?");
-  const serverHash = db.prepare("SELECT token_hash FROM servers WHERE id = ?");
+  const serverHash = db.prepare("SELECT token_hash, game_id, key_id FROM servers WHERE id = ?");
   const ranked = `
     SELECT RANK() OVER (ORDER BY s.score DESC) AS rank, s.player_id, p.display_name, s.score, s.updated_at
-    FROM scores s JOIN players p ON p.id = s.player_id WHERE s.board = ?`;
+    FROM scores s JOIN players p ON p.id = s.player_id AND p.game_id = s.game_id WHERE s.game_id = ? AND s.board = ?`;
   const top = db.prepare(`${ranked} ORDER BY s.score DESC, s.updated_at ASC LIMIT ? OFFSET ?`);
   const one = db.prepare(`SELECT * FROM (${ranked}) WHERE player_id = ?`);
-  const count = db.prepare("SELECT COUNT(*) AS n FROM scores WHERE board = ?");
+  const count = db.prepare("SELECT COUNT(*) AS n FROM scores WHERE game_id = ? AND board = ?");
 
   /** Who is submitting: a server (for body.playerId) or a player (for themselves). */
   const resolveSubmitter = async (
@@ -53,8 +55,8 @@ export default async function leaderboardRoutes(app: FastifyInstance) {
     const serverId = request.headers["x-server-id"];
     const token = serverTokenHeader(request);
     if (typeof serverId === "string" && token) {
-      const row = serverHash.get(serverId) as { token_hash: string } | undefined;
-      if (!row || !safeEqual(sha256(token), row.token_hash)) {
+      const row = serverHash.get(serverId) as { token_hash: string; game_id: string; key_id: string | null } | undefined;
+      if (!row || !safeEqual(sha256(token), row.token_hash) || !sameGame(request, row.game_id) || !serverKeyOk(db, config.hostedMode, row.key_id)) {
         reply.code(401).send({ error: "unauthorized", message: "Bad server credentials." });
         return undefined;
       }
@@ -68,14 +70,12 @@ export default async function leaderboardRoutes(app: FastifyInstance) {
       reply.code(403).send({ error: "forbidden", message: "Only dedicated servers may submit scores." });
       return undefined;
     }
-    try {
-      const claims = await request.jwtVerify<PlayerClaims>();
-      if (claims.typ !== "player") throw new Error();
-      return claims.sub;
-    } catch {
+    const claims = await playerClaims(request);
+    if (!claims) {
       reply.code(401).send({ error: "unauthorized", message: "A valid player token is required." });
       return undefined;
     }
+    return claims.sub;
   };
 
   app.post<{ Params: { board: string }; Body: { score: number; playerId?: string } }>(
@@ -97,9 +97,10 @@ export default async function leaderboardRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const playerId = await resolveSubmitter(request, reply);
       if (!playerId) return reply;
-      if (!playerExists.get(playerId)) return reply.code(404).send({ error: "player_not_found" });
-      const result = upsert.run(request.params.board, playerId, request.body.score, now());
-      const entry = one.get(request.params.board, playerId) as ScoreRow | undefined;
+      const gameId = request.gameId;
+      if (!playerInGame(db, gameId, playerId)) return reply.code(404).send({ error: "player_not_found" });
+      const result = upsert.run(gameId, request.params.board, playerId, request.body.score, now());
+      const entry = one.get(gameId, request.params.board, playerId) as ScoreRow | undefined;
       return { improved: Number(result.changes) > 0, entry: entry ? toEntry(entry) : null };
     },
   );
@@ -120,8 +121,8 @@ export default async function leaderboardRoutes(app: FastifyInstance) {
     },
     async (request) => {
       const { board } = request.params;
-      const rows = top.all(board, request.query.limit, request.query.offset) as unknown as ScoreRow[];
-      const total = (count.get(board) as { n: number }).n;
+      const rows = top.all(request.gameId, board, request.query.limit, request.query.offset) as unknown as ScoreRow[];
+      const total = (count.get(request.gameId, board) as { n: number }).n;
       return { board, total, entries: rows.map(toEntry) };
     },
   );
@@ -139,7 +140,7 @@ export default async function leaderboardRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const { board, playerId } = request.params;
-      const row = one.get(board, playerId) as ScoreRow | undefined;
+      const row = one.get(request.gameId, board, playerId) as ScoreRow | undefined;
       if (!row) return reply.code(404).send({ error: "not_found" });
       return toEntry(row);
     },
