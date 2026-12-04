@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="cyan">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>OSS WASM</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <script src="js/theme.js"></script>
+  <link rel="stylesheet" href="css/dashboard.css">
+</head>
+<body>
+  <!-- Sign in -->
+  <section id="login" class="login" hidden>
+    <form id="login-form" class="login-card" autocomplete="off">
+      <div class="mark" aria-hidden="true"></div>
+      <input id="login-key" type="password" placeholder="Admin key" aria-label="Admin key" autocomplete="off" spellcheck="false" required>
+      <button class="btn primary" type="submit" aria-label="Sign in">
+        <svg viewBox="0 0 24 24" class="ic"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+      <p id="login-msg" class="login-msg" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- Dashboard -->
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="brand"><span class="mark small" aria-hidden="true"></span><span id="ver" class="muted mono"></span></div>
+
+      <nav class="tabs" id="tabs" role="tablist">
+        <button role="tab" data-view="overview" aria-selected="true" title="Overview">
+          <svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button role="tab" data-view="servers" aria-selected="false" title="Servers">
+          <svg viewBox="0 0 24 24" class="ic"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          <span>Servers</span><b id="tab-servers" class="pill"></b>
+        </button>
+        <button role="tab" data-view="clients" aria-selected="false" title="Clients">
+          <svg viewBox="0 0 24 24" class="ic"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.7 3.5 2.6 3.5 5.6"/></svg>
+          <span>Clients</span><b id="tab-clients" class="pill"></b>
+        </button>
+        <button role="tab" data-view="system" aria-selected="false" title="System">
+          <svg viewBox="0 0 24 24" class="ic"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+          <span>System</span>
+        </button>
+      </nav>
+
+      <div class="tools">
+        <span id="live" class="live" title="Live"></span>
+
+        <div class="dd" id="accent-dd">
+          <button class="btn icon" id="accent-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Accent colour" title="Accent">
+            <span class="dot big"></span>
+          </button>
+          <ul class="dd-menu" id="accent-menu" role="listbox" hidden>
+            <li role="option" data-accent="cyan" title="Cyan" aria-label="Cyan"><span class="dot c-cyan"></span></li>
+            <li role="option" data-accent="violet" title="Violet" aria-label="Violet"><span class="dot c-violet"></span></li>
+            <li role="option" data-accent="green" title="Green" aria-label="Green"><span class="dot c-green"></span></li>
+            <li role="option" data-accent="amber" title="Amber" aria-label="Amber"><span class="dot c-amber"></span></li>
+            <li role="option" data-accent="rose" title="Rose" aria-label="Rose"><span class="dot c-rose"></span></li>
+          </ul>
+        </div>
+
+        <button class="btn icon" id="theme-btn" aria-label="Toggle light and dark" title="Light / dark">
+          <svg viewBox="0 0 24 24" class="ic sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg viewBox="0 0 24 24" class="ic moon"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+        </button>
+
+        <button class="btn icon" id="logout-btn" aria-label="Sign out" title="Sign out">
+          <svg viewBox="0 0 24 24" class="ic"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M15 8l4 4-4 4M19 12H9"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <p id="banner" class="banner" hidden></p>
+
+      <section id="view-overview" class="view" data-view="overview"></section>
+      <section id="view-servers" class="view" data-view="servers" hidden></section>
+      <section id="view-clients" class="view" data-view="clients" hidden></section>
+      <section id="view-system" class="view" data-view="system" hidden></section>
+    </main>
+  </div>
+
+  <!-- Confirm -->
+  <dialog id="confirm" class="confirm">
+    <form method="dialog">
+      <p id="confirm-text"></p>
+      <div class="row end">
+        <button class="btn" value="cancel" aria-label="Cancel" title="Cancel">
+          <svg viewBox="0 0 24 24" class="ic"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+        <button class="btn danger" value="ok" id="confirm-ok" aria-label="Confirm" title="Confirm">
+          <svg viewBox="0 0 24 24" class="ic"><path d="M5 12.5l4.5 4.5L19 7"/></svg>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/qrcode.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>

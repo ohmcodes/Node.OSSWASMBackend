@@ -31,6 +31,10 @@ export interface Config {
   itchClientId: string;
   /** Redirect URI registered on the itch.io OAuth app. Default: <publicUrl>/v1/auth/itch/callback */
   itchRedirectUri: string;
+  /** Key that unlocks the admin dashboard (/admin/) and /v1/admin/*. Empty = dashboard API is off. */
+  adminKey: string;
+  /** One-shot: true clears the admin's authenticator on startup (lost phone and recovery codes). Remove afterwards. */
+  adminReset2fa: boolean;
   /** Overridable for tests / mirrors. */
   itchAuthorizeUrl: string;
   itchApiUrl: string;
@@ -106,7 +110,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     warnings.push('DEV_KEYS not set: achievements can be published with "dev-dev-key".');
   }
 
+  let adminKey = (env.ADMIN_KEY ?? "").trim();
+  if (!adminKey && !production) {
+    adminKey = "dev-admin-key";
+    warnings.push('ADMIN_KEY not set: the dashboard at /admin/ accepts "dev-admin-key".');
+  } else if (!adminKey) {
+    warnings.push("ADMIN_KEY not set: the admin dashboard is disabled.");
+  }
+
   const config: Config = {
+    adminKey,
+    adminReset2fa: bool(env.ADMIN_RESET_2FA, false),
     devKeys,
     host: env.HOST ?? "0.0.0.0",
     port: int(env.PORT, 3000),

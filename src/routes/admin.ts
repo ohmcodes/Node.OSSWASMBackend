@@ -1,0 +1,443 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { type AdminClaims, safeEqual, sha256 } from "../auth.js";
+import { now } from "../db.js";
+import { startSampler, systemInfo } from "../metrics.js";
+import { parseConnectUrl } from "../relay.js";
+import { newRecoveryCodes, newSecret, otpauthUri, verifyTotp } from "../totp.js";
+import { VERSION } from "../app.js";
+
+/**
+ * Admin dashboard: static files in /public served under /admin/, plus a small JSON API under /v1/admin/.
+ * Sign-in: ADMIN_KEY (the setup key) -> first time only: scan a QR code into an authenticator app (TOTP 2FA) ->
+ * afterwards key + 6-digit code. The API accepts only the session token that last step returns (Authorization: Bearer).
+ * With no ADMIN_KEY the API answers 503 and the page shows how to turn it on. The page uses no external scripts, fonts or styles, so a strict CSP is possible.
+ */
+
+const PUBLIC_DIR = resolve(fileURLToPath(new URL("../../public/", import.meta.url)));
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json; charset=utf-8",
+};
+
+const SECURITY_HEADERS = {
+  "content-security-policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-cache",
+};
+
+interface ServerRow {
+  id: string;
+  name: string;
+  region: string;
+  map: string;
+  mode: string;
+  version: string;
+  connect_url: string;
+  max_players: number;
+  players: number;
+  state: string;
+  metadata: string;
+  created_at: number;
+  last_heartbeat: number;
+  game_id: string;
+}
+
+const FAIL_LIMIT = 10; // wrong keys or codes per IP ...
+const FAIL_WINDOW_MS = 5 * 60_000; // ... within this window, then locked out until it passes
+
+export default async function adminRoutes(app: FastifyInstance) {
+  const { db, config } = app;
+
+  const liveCount = db.prepare("SELECT COUNT(*) AS servers, COALESCE(SUM(players), 0) AS players FROM servers WHERE last_heartbeat >= ?");
+  const sampler = startSampler({
+    requests: () => app.httpStats.requests,
+    relay: () => ({
+      connections: app.relay.connections,
+      bytesUp: app.relay.totals.bytesUp,
+      bytesDown: app.relay.totals.bytesDown,
+    }),
+    servers: () => {
+      const row = liveCount.get(now() - config.serverTtl * 1000) as { servers: number; players: number };
+      return { servers: row.servers, players: row.players };
+    },
+  });
+  app.addHook("onClose", async () => sampler.stop());
+
+  // ---- static dashboard ---------------------------------------------------------------------
+
+  app.get("/admin", async (_request, reply) => reply.redirect("/admin/", 302));
+
+  app.get<{ Params: { "*": string } }>("/admin/*", async (request, reply) => {
+    const rel = request.params["*"] || "index.html";
+    const file = resolve(join(PUBLIC_DIR, normalize(rel.endsWith("/") ? `${rel}index.html` : rel)));
+    const type = MIME[extname(file).toLowerCase()];
+    if (!type || !(file === PUBLIC_DIR || file.startsWith(PUBLIC_DIR + sep))) return reply.code(404).send({ error: "not_found" });
+    try {
+      const body = await readFile(file);
+      const etag = `"${createHash("sha1").update(body).digest("hex").slice(0, 20)}"`; // revalidated on every load
+      if (request.headers["if-none-match"] === etag) return reply.headers({ ...SECURITY_HEADERS, etag }).code(304).send();
+      return reply.headers({ ...SECURITY_HEADERS, "content-type": type, etag }).send(body);
+    } catch {
+      return reply.code(404).send({ error: "not_found" });
+    }
+  });
+
+  // ---- admin API ----------------------------------------------------------------------------
+
+  // ---- sign in: setup key -> (first time) authenticator enrollment -> key + code every time after ----------
+
+  interface TwoFa {
+    secret: string;
+    enabled: number;
+    last_step: number;
+    recovery: string;
+  }
+  const getTwoFa = () => db.prepare("SELECT secret, enabled, last_step, recovery FROM admin_2fa WHERE id = 1").get() as TwoFa | undefined;
+  const isEnrolled = () => getTwoFa()?.enabled === 1;
+
+  if (config.adminReset2fa) {
+    db.prepare("DELETE FROM admin_2fa").run();
+    app.log.warn("ADMIN_RESET_2FA is set: the admin authenticator was cleared. Remove the setting after the next login.");
+  }
+
+  const failures = new Map<string, { count: number; first: number }>();
+  const isLocked = (ip: string) => {
+    const f = failures.get(ip);
+    if (!f) return false;
+    if (now() - f.first > FAIL_WINDOW_MS) {
+      failures.delete(ip);
+      return false;
+    }
+    return f.count >= FAIL_LIMIT;
+  };
+  const recordFailure = (ip: string) => {
+    const f = failures.get(ip) ?? { count: 0, first: now() };
+    f.count++;
+    failures.set(ip, f);
+  };
+
+  /** Shared gate for every sign-in step: dashboard on, IP not locked out. */
+  const gate = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!config.adminKey) {
+      return reply.code(503).send({ error: "admin_disabled", message: "Set ADMIN_KEY on the backend to enable the dashboard." });
+    }
+    if (isLocked(request.ip)) {
+      return reply.code(429).send({ error: "locked", message: "Too many failed attempts. Try again in a few minutes." });
+    }
+  };
+
+  const bearer = (request: FastifyRequest): string | undefined => {
+    const h = request.headers.authorization;
+    return typeof h === "string" && h.startsWith("Bearer ") ? h.slice(7) : undefined;
+  };
+
+  /** Verify a token of the wanted type; returns false (after sending 401) when it is wrong. */
+  const needToken = (type: AdminClaims["typ"]) => async (request: FastifyRequest, reply: FastifyReply) => {
+    const denied = await gate(request, reply);
+    if (denied) return denied;
+    const token = bearer(request);
+    try {
+      if (!token) throw new Error("no token");
+      const claims = app.jwt.verify<{ typ: string }>(token);
+      if (claims.typ !== type) throw new Error("wrong token type");
+    } catch {
+      return reply.code(401).send({ error: "unauthorized", message: "Sign in again." });
+    }
+  };
+  const requireAdmin = needToken("admin");
+
+  const loginLimit = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
+  const issuer = "OSS WASM";
+  const account = (() => {
+    try {
+      return new URL(config.publicUrl).host || "backend";
+    } catch {
+      return "backend";
+    }
+  })();
+
+  const sessionToken = () => {
+    const expiresIn = 12 * 3600;
+    return { token: app.jwt.sign({ typ: "admin", sub: "admin" }, { expiresIn }), expiresIn };
+  };
+
+  /** Step 1: the setup key (ADMIN_KEY). Never issues a session by itself. */
+  app.post<{ Body: { key: string } }>(
+    "/v1/admin/login",
+    {
+      preHandler: gate,
+      ...loginLimit,
+      schema: {
+        body: { type: "object", required: ["key"], additionalProperties: false, properties: { key: { type: "string", maxLength: 256 } } },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      if (!request.body.key || !safeEqual(request.body.key, config.adminKey)) {
+        recordFailure(request.ip);
+        return reply.code(401).send({ error: "unauthorized", message: "Wrong key." });
+      }
+      if (isEnrolled()) {
+        return { step: "code", challenge: app.jwt.sign({ typ: "admin-challenge", sub: "admin" }, { expiresIn: 300 }) };
+      }
+      return { step: "enroll", enrollToken: app.jwt.sign({ typ: "admin-enroll", sub: "admin" }, { expiresIn: 600 }) };
+    },
+  );
+
+  /** Step 2 (already enrolled): authenticator code, or one recovery code. */
+  app.post<{ Body: { code: string } }>(
+    "/v1/admin/verify",
+    {
+      preHandler: needToken("admin-challenge"),
+      ...loginLimit,
+      schema: {
+        body: { type: "object", required: ["code"], additionalProperties: false, properties: { code: { type: "string", maxLength: 32 } } },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      const row = getTwoFa();
+      if (!row || row.enabled !== 1) return reply.code(409).send({ error: "not_enrolled" });
+      const code = request.body.code.trim();
+      const step = verifyTotp(row.secret, code, now(), row.last_step);
+      if (step !== null) {
+        db.prepare("UPDATE admin_2fa SET last_step = ? WHERE id = 1").run(step);
+        return { ...sessionToken(), method: "totp" };
+      }
+      const hashes = JSON.parse(row.recovery) as string[];
+      const hash = sha256(code.toLowerCase());
+      const idx = hashes.indexOf(hash);
+      if (idx >= 0) {
+        hashes.splice(idx, 1);
+        db.prepare("UPDATE admin_2fa SET recovery = ? WHERE id = 1").run(JSON.stringify(hashes));
+        return { ...sessionToken(), method: "recovery", recoveryLeft: hashes.length };
+      }
+      recordFailure(request.ip);
+      return reply.code(401).send({ error: "bad_code", message: "Wrong code." });
+    },
+  );
+
+  /** First-time setup: a fresh secret (not active until confirmed). */
+  app.get("/v1/admin/2fa/setup", { preHandler: needToken("admin-enroll"), ...loginLimit }, async (_request, reply) => {
+    noStore(reply);
+    if (isEnrolled()) return reply.code(409).send({ error: "already_enrolled" });
+    const secret = newSecret();
+    db.prepare(
+      `INSERT INTO admin_2fa (id, secret, enabled, last_step, recovery, created_at) VALUES (1, ?, 0, 0, '[]', ?)
+       ON CONFLICT(id) DO UPDATE SET secret = excluded.secret, enabled = 0, last_step = 0, recovery = '[]', created_at = excluded.created_at`,
+    ).run(secret, now());
+    return { secret, uri: otpauthUri(secret, account, issuer), issuer, account };
+  });
+
+  /** Confirms the first code, turns 2FA on for good, returns recovery codes (shown once) and a session. */
+  app.post<{ Body: { code: string } }>(
+    "/v1/admin/2fa/enable",
+    {
+      preHandler: needToken("admin-enroll"),
+      ...loginLimit,
+      schema: {
+        body: { type: "object", required: ["code"], additionalProperties: false, properties: { code: { type: "string", maxLength: 16 } } },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      const row = getTwoFa();
+      if (!row || row.enabled === 1) return reply.code(409).send({ error: "no_pending_setup" });
+      const step = verifyTotp(row.secret, request.body.code, now(), 0);
+      if (step === null) {
+        recordFailure(request.ip);
+        return reply.code(401).send({ error: "bad_code", message: "Wrong code." });
+      }
+      const recoveryCodes = newRecoveryCodes();
+      db.prepare("UPDATE admin_2fa SET enabled = 1, last_step = ?, recovery = ? WHERE id = 1").run(
+        step,
+        JSON.stringify(recoveryCodes.map((c) => sha256(c))),
+      );
+      request.log.info("admin two-factor enabled");
+      return { ...sessionToken(), recoveryCodes };
+    },
+  );
+
+  const apiConfig = { config: { rateLimit: { max: 240, timeWindow: "1 minute" } } };
+  const noStore = (reply: FastifyReply) => reply.header("cache-control", "no-store");
+
+  /** Cheap key check used by the login screen. */
+  app.get("/v1/admin/ping", { preHandler: requireAdmin, ...apiConfig }, async (_request, reply) => {
+    noStore(reply);
+    return { ok: true, version: VERSION };
+  });
+
+  app.get("/v1/admin/overview", { preHandler: requireAdmin, ...apiConfig }, async (_request, reply) => {
+    noStore(reply);
+    const t = now();
+    const rows = db.prepare("SELECT * FROM servers ORDER BY last_heartbeat DESC, name ASC LIMIT 1000").all() as unknown as ServerRow[];
+    const sessions = [...app.relay.sessions.values()];
+
+    const servers = rows.map((row) => {
+      const target = parseConnectUrl(row.connect_url);
+      const hostIsIp = target ? /^\d+\.\d+\.\d+\.\d+$/.test(target.host) : false;
+      const relayClients = target
+        ? sessions.filter((s) => s.port === target.port && (!hostIsIp || s.host === target.host)).length
+        : 0;
+      let metadata: Record<string, unknown> = {};
+      try {
+        metadata = JSON.parse(row.metadata) as Record<string, unknown>;
+      } catch {
+        /* keep empty */
+      }
+      return {
+        id: row.id,
+        name: row.name,
+        gameId: row.game_id,
+        region: row.region,
+        map: row.map,
+        mode: row.mode,
+        version: row.version,
+        connectUrl: row.connect_url,
+        players: row.players,
+        maxPlayers: row.max_players,
+        state: row.state,
+        metadata,
+        createdAt: row.created_at,
+        lastHeartbeat: row.last_heartbeat,
+        alive: row.last_heartbeat >= t - config.serverTtl * 1000,
+        relayClients,
+      };
+    });
+
+    const nameFor = (host: string, port: number) =>
+      servers.find((s) => {
+        const target = parseConnectUrl(s.connectUrl);
+        return target && target.port === port && target.host === host;
+      })?.name ?? null;
+
+    const count = (sql: string, ...params: number[]) => (db.prepare(sql).get(...params) as { n: number }).n;
+    const recent = db
+      .prepare("SELECT id, display_name, created_at, last_seen_at FROM players ORDER BY last_seen_at DESC LIMIT 25")
+      .all() as { id: string; display_name: string; created_at: number; last_seen_at: number }[];
+
+    return {
+      version: VERSION,
+      now: t,
+      uptime: process.uptime(),
+      config: {
+        serverTtl: config.serverTtl,
+        relayEnabled: config.relayEnabled,
+        relayMaxTotal: config.relayMaxTotal,
+        relayMaxPerIp: config.relayMaxPerIp,
+        itchLogin: config.itchClientId !== "",
+        clientScoreSubmit: config.clientScoreSubmit,
+        production: config.production,
+        publicUrl: config.publicUrl,
+      },
+      servers,
+      relay: {
+        enabled: config.relayEnabled,
+        connections: app.relay.connections,
+        totals: app.relay.totals,
+        sessions: sessions
+          .sort((a, b) => a.since - b.since)
+          .slice(0, 500)
+          .map((s) => ({
+            id: s.id,
+            ip: s.ip,
+            origin: s.origin,
+            target: `${s.host}:${s.port}`,
+            serverName: nameFor(s.host, s.port),
+            since: s.since,
+            datagramsUp: s.datagramsUp,
+            datagramsDown: s.datagramsDown,
+            bytesUp: s.bytesUp,
+            bytesDown: s.bytesDown,
+          })),
+      },
+      players: {
+        total: count("SELECT COUNT(*) AS n FROM players"),
+        active5m: count("SELECT COUNT(*) AS n FROM players WHERE last_seen_at >= ?", t - 5 * 60_000),
+        active24h: count("SELECT COUNT(*) AS n FROM players WHERE last_seen_at >= ?", t - 24 * 3600_000),
+        recent: recent.map((p) => ({ id: p.id, name: p.display_name, createdAt: p.created_at, lastSeen: p.last_seen_at })),
+      },
+      counts: {
+        scores: count("SELECT COUNT(*) AS n FROM scores"),
+        saves: count("SELECT COUNT(*) AS n FROM saves"),
+        achievements: count("SELECT COUNT(*) AS n FROM achievement_defs"),
+        unlocks: count("SELECT COUNT(*) AS n FROM player_achievements"),
+      },
+      system: systemInfo(config.databasePath, sampler.container),
+    };
+  });
+
+  /** Metric samples newer than ?since=<ms epoch> (omit for the last hour). One sample every 10 s. */
+  app.get<{ Querystring: { since?: number } }>(
+    "/v1/admin/metrics",
+    {
+      preHandler: requireAdmin,
+      ...apiConfig,
+      schema: { querystring: { type: "object", properties: { since: { type: "integer", minimum: 0 } } } },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      const since = request.query.since;
+      return { intervalSeconds: 10, samples: since ? sampler.since(since) : sampler.history() };
+    },
+  );
+
+  /** Remove a server from the list and disconnect browser clients relayed to it. */
+  app.delete<{ Params: { id: string } }>(
+    "/v1/admin/servers/:id",
+    {
+      preHandler: requireAdmin,
+      ...apiConfig,
+      schema: { params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } } },
+    },
+    async (request, reply) => {
+      const row = db.prepare("SELECT connect_url, name FROM servers WHERE id = ?").get(request.params.id) as
+        | { connect_url: string; name: string }
+        | undefined;
+      if (!row) return reply.code(404).send({ error: "not_found" });
+      db.prepare("DELETE FROM servers WHERE id = ?").run(request.params.id);
+      const target = parseConnectUrl(row.connect_url);
+      let closed = 0;
+      if (target) {
+        for (const session of [...app.relay.sessions.values()]) {
+          if (session.port === target.port && (session.host === target.host || !/^\d+\.\d+\.\d+\.\d+$/.test(target.host))) {
+            session.close("server removed by admin");
+            closed++;
+          }
+        }
+      }
+      request.log.info({ serverId: request.params.id, name: row.name, relayClosed: closed }, "server removed by admin");
+      return reply.code(200).send({ ok: true, relayClosed: closed });
+    },
+  );
+
+  /** Disconnect one relay client. */
+  app.delete<{ Params: { id: string } }>(
+    "/v1/admin/relay/:id",
+    {
+      preHandler: requireAdmin,
+      ...apiConfig,
+      schema: { params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } } },
+    },
+    async (request, reply) => {
+      const session = app.relay.sessions.get(request.params.id);
+      if (!session) return reply.code(404).send({ error: "not_found" });
+      session.close("closed by admin");
+      return { ok: true };
+    },
+  );
+}

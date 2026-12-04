@@ -86,6 +86,16 @@ CREATE TABLE IF NOT EXISTS player_achievements (
   PRIMARY KEY (game_id, player_id, achievement_id)
 );
 
+-- Admin dashboard two-factor login (single admin). secret = base32 TOTP secret; recovery = JSON array of sha256 hashes.
+CREATE TABLE IF NOT EXISTS admin_2fa (
+  id          INTEGER PRIMARY KEY CHECK (id = 1),
+  secret      TEXT NOT NULL,
+  enabled     INTEGER NOT NULL DEFAULT 0,
+  last_step   INTEGER NOT NULL DEFAULT 0,
+  recovery    TEXT NOT NULL DEFAULT '[]',
+  created_at  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS saves (
   player_id   TEXT NOT NULL REFERENCES players(id),
   slot        TEXT NOT NULL,

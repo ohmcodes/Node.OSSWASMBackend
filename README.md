@@ -30,6 +30,8 @@ npm run dev        # http://localhost:3000, dev defaults: random JWT secret, ser
 | `JWT_SECRET` | random (dev only) | **Required in production.** Signs player tokens and join tickets. |
 | `SERVER_KEYS` | `dev-server-key` (dev only) | **Required in production.** Comma-separated keys dedicated servers use to register. |
 | `DEV_KEYS` | `dev-dev-key` (dev only) | Keys that may **publish a game's achievement list** (`x-dev-key`). Needed only for achievements. |
+| `ADMIN_KEY` | `dev-admin-key` (dev only) | Setup key for the admin dashboard at `/admin/`. **Empty in production = dashboard off.** First login asks you to register an authenticator app (2FA). See below. |
+| `ADMIN_RESET_2FA` | `false` | One start with `true` clears the authenticator (lost phone and recovery codes). Remove it afterwards. |
 | `ALLOWED_ORIGINS` | itch.io, `*.itch.zone`, `*.hwcdn.net`, localhost | Comma-separated, `*` wildcard. Add your own site if you host the web build elsewhere. |
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | |
 | `DATABASE_PATH` | `./data/osswasm.db` (`/data/osswasm.db` in Docker) | SQLite file. |
@@ -103,6 +105,26 @@ Entries of `SERVER_KEYS` / `DEV_KEYS` may be `gameId@key` (no `@` = game `defaul
 
 ### Other
 `GET /health` → `{ok, version}`
+
+### Admin dashboard (`/admin/`)
+A web page (files in `public/`, no external scripts, fonts or CDNs; dark/light + 5 accent colours) showing registered
+servers (live and stale, with details and **Remove**), relay clients (browser players, with **Disconnect**), recent
+players, and system metrics: host, Docker container (cgroup RAM/CPU), the Node process, disk and database size, with
+a one-hour history.
+
+Sign in: the **setup key** (`ADMIN_KEY`) → the first time, scan a QR code with an authenticator app (Google/Microsoft
+Authenticator, Aegis, 1Password …), type the code, and store the 8 recovery codes shown once → every later login is
+key + 6-digit code (or one recovery code). Sessions last 12 h. After 10 wrong attempts an IP is locked out for 5 minutes.
+The API (`/v1/admin/*`) accepts only the session token (`Authorization: Bearer`), never the key alone.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/v1/admin/login` | `{key}` → `{step:"code", challenge}` or `{step:"enroll", enrollToken}` |
+| POST | `/v1/admin/verify` | `{code}` + challenge token → `{token}` |
+| GET / POST | `/v1/admin/2fa/setup` / `/2fa/enable` | enrollment: secret + `otpauth://` URI, then first code → `{token, recoveryCodes}` |
+| GET | `/v1/admin/overview` | servers, relay sessions, players, counts, system |
+| GET | `/v1/admin/metrics?since=<ms>` | samples every 10 s, last hour |
+| DELETE | `/v1/admin/servers/:id` · `/v1/admin/relay/:id` | remove a server (and disconnect its relay clients) · disconnect one relay client |
 
 ## License
 MIT

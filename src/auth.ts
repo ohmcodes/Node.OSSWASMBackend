@@ -15,9 +15,15 @@ export interface JoinTicketClaims {
   jti: string;
 }
 
+/** Admin dashboard tokens: challenge (key accepted, code pending), enroll (key accepted, 2FA not set up), session. */
+export interface AdminClaims {
+  typ: "admin-challenge" | "admin-enroll" | "admin";
+  sub: "admin";
+}
+
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: PlayerClaims | JoinTicketClaims;
+    payload: PlayerClaims | JoinTicketClaims | AdminClaims;
     user: PlayerClaims;
   }
 }

@@ -10,6 +10,8 @@ Contents:
 4. [HTTPS: why you need it and how](#4-https)
 5. [Check it works](#5-check-it-works)
 6. [Updating and backups](#6-updating-and-backups)
+7. [Optional: Log in with itch.io](#7-optional-log-in-with-itchio)
+8. [Admin dashboard](#8-admin-dashboard)
 
 ---
 
@@ -219,3 +221,23 @@ How it works: the game opens itch.io in a new browser tab, the player approves, 
 your backend's callback page, the backend swaps the code for the itch profile (id, name) and gives the game its normal
 player token. The game only polls the backend, so there is nothing to host or configure on the game side.
 Pending logins live in the backend's memory (10 minutes), so run one backend instance.
+
+## 8. Admin dashboard
+
+A web page at `https://api.yourdomain.com/admin/` shows connected servers, relay clients, players and system metrics
+(host, Docker container, backend process, disk), and lets you remove a server or disconnect a client.
+
+1. Generate a key like in section 2 and add it as `ADMIN_KEY` (Portainer: Stack → Environment variables; TrueNAS: add
+   `ADMIN_KEY: "<key>"` to the YAML), then redeploy. With no `ADMIN_KEY` the dashboard stays off.
+   If you pull the image (`ghcr.io/...`), update to a version that includes the dashboard first.
+2. Open `/admin/`, type the key. **First time only:** scan the QR code with an authenticator app, type the 6-digit
+   code, and **save the 8 recovery codes** (shown once; each works once).
+3. Later logins: key + code. Sessions last 12 hours; 10 wrong attempts lock that IP for 5 minutes.
+
+Lost the phone and the recovery codes? Add `ADMIN_RESET_2FA=true`, redeploy, log in with the key (you are asked to
+enroll again), then **remove** `ADMIN_RESET_2FA` and redeploy. Rotating `ADMIN_KEY` is also fine at any time.
+
+Notes: the Docker panel reads the container's own cgroup, so it shows the container's RAM/CPU against its limits; it
+does not need the Docker socket and cannot see other containers. The authenticator secret is stored in the database
+(`admin_2fa` table) on the `/data` volume, so keep that volume private. Put `/admin/` behind your proxy's HTTPS like
+the API (section 4); the key and session token must never travel over plain http.

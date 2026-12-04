@@ -3,6 +3,7 @@ import { lookup } from "node:dns/promises";
 import type { IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Duplex } from "node:stream";
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { type RawData, WebSocket, WebSocketServer } from "ws";
 import { originMatcher } from "./cors.js";
@@ -20,9 +21,41 @@ import { now } from "./db.js";
  * -WebRelay=<backend host>:443 (Wasm Page Args). Not supported: /beacon (LAN discovery) and /tcp.
  */
 
+/** One open browser <-> UDP bridge. Shown on the admin dashboard. */
+export interface RelaySession {
+  id: string;
+  ip: string;
+  origin: string;
+  host: string;
+  port: number;
+  since: number;
+  /** Datagrams and bytes browser -> server (up) and server -> browser (down). */
+  datagramsUp: number;
+  datagramsDown: number;
+  bytesUp: number;
+  bytesDown: number;
+  /** Close this connection (used when an admin removes the server it points at). */
+  close: (reason: string) => void;
+}
+
+export interface RelayState {
+  connections: number;
+  sessions: Map<string, RelaySession>;
+  /** Lifetime totals since the process started. */
+  totals: { opened: number; datagramsUp: number; datagramsDown: number; bytesUp: number; bytesDown: number };
+}
+
+export function createRelayState(): RelayState {
+  return {
+    connections: 0,
+    sessions: new Map(),
+    totals: { opened: 0, datagramsUp: 0, datagramsDown: 0, bytesUp: 0, bytesDown: 0 },
+  };
+}
+
 declare module "fastify" {
   interface FastifyInstance {
-    relay: { connections: number };
+    relay: RelayState;
   }
 }
 
@@ -130,28 +163,35 @@ export default async function relayPlugin(app: FastifyInstance) {
       if (state.connections >= config.relayMaxTotal) return refuse(socket, "503 Service Unavailable", "busy");
       if ((perIp.get(ip) ?? 0) >= config.relayMaxPerIp) return refuse(socket, "429 Too Many Requests", "per-ip limit", { ip });
 
-      wss.handleUpgrade(request, socket, head, (ws) => bridge(ws, host, port, ip));
+      wss.handleUpgrade(request, socket, head, (ws) => bridge(ws, host, port, ip, origin ?? ""));
     })().catch((err) => {
       app.log.warn({ err }, "relay upgrade failed");
       socket.destroy();
     });
   });
 
-  function bridge(ws: WebSocket, host: string, port: number, ip: string) {
+  function bridge(ws: WebSocket, host: string, port: number, ip: string, origin: string) {
     state.connections++;
+    state.totals.opened++;
     perIp.set(ip, (perIp.get(ip) ?? 0) + 1);
     const udp: Socket = createSocket("udp4");
     let closed = false;
     let lastFromBrowser = now();
     let windowStart = now();
     let windowCount = 0;
-    const stats = { toUdp: 0, toWs: 0 };
+    const session: RelaySession = {
+      id: randomUUID(), ip, origin, host, port, since: now(),
+      datagramsUp: 0, datagramsDown: 0, bytesUp: 0, bytesDown: 0,
+      close: (reason) => finish(reason),
+    };
+    state.sessions.set(session.id, session);
 
     const finish = (reason: string) => {
       if (closed) return;
       closed = true;
       clearInterval(timer);
       state.connections--;
+      state.sessions.delete(session.id);
       const left = (perIp.get(ip) ?? 1) - 1;
       if (left <= 0) perIp.delete(ip);
       else perIp.set(ip, left);
@@ -161,13 +201,16 @@ export default async function relayPlugin(app: FastifyInstance) {
         /* already closed */
       }
       if (ws.readyState === WebSocket.OPEN) ws.close(1000, reason.slice(0, 100));
-      app.log.debug({ relay: "close", to: `${host}:${port}`, reason, ...stats }, "relay connection closed");
+      app.log.debug({ relay: "close", to: `${host}:${port}`, reason, up: session.datagramsUp, down: session.datagramsDown }, "relay connection closed");
     };
 
     udp.on("error", (err) => finish(`udp error: ${err.message}`));
     udp.on("message", (data) => {
       if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_BUFFERED) return; // UDP semantics: drop
-      stats.toWs++;
+      session.datagramsDown++;
+      session.bytesDown += data.length;
+      state.totals.datagramsDown++;
+      state.totals.bytesDown += data.length;
       ws.send(data, { binary: true });
     });
     // Connected socket: only that server's replies come back. Datagrams that arrive before connect() finishes wait here.
@@ -189,7 +232,10 @@ export default async function relayPlugin(app: FastifyInstance) {
       }
       if (++windowCount > config.relayMaxPps) return ws.close(1008, "too many datagrams");
       const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
-      stats.toUdp++;
+      session.datagramsUp++;
+      session.bytesUp += buffer.length;
+      state.totals.datagramsUp++;
+      state.totals.bytesUp += buffer.length;
       if (connected) sendUdp(buffer);
       else if (early.length < 64) early.push(buffer);
     });
