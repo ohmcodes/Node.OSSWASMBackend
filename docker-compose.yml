@@ -9,7 +9,7 @@ services:
     container_name: osswasm-backend
     restart: unless-stopped
     ports:
-      - "${HOST_PORT:-3000}:3000"
+      - "${HOST_PORT:-3020}:3020"
     environment:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
       SERVER_KEYS: ${SERVER_KEYS:?set SERVER_KEYS}
