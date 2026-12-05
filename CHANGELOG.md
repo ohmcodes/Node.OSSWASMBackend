@@ -1,8 +1,13 @@
 # Changelog
 
+### Fixed
+- **Portal: Name and Kind fields of the create-key form** were misaligned (different heights, Kind sitting lower). Cause: auth-form rules gave `.fld input` 42 px while `.keyform select` got 36 px, and every field carried an always-present empty hint line, so with bottom alignment the Name column was taller. One shared control style (40 px, `min-width: 0`, themed options and placeholder) now applies to every input and select; the hint line exists only when a field has a hint.
+
+
 ## Unreleased
 
 ### Added
+- **Developer portal upgrade** (`public/portal/`): the game page is now a **game manager** with hash-routed, remembered tabs (Overview, Players, Servers, Clients, Keys, Audit, Danger zone). Overview cards and quota bars with warning colours; Players (search, banned filter, ban/unban with optional reason, delete player data); Servers (live/stale, remove); Clients (relay sessions); Keys (state badges, create, rotate, revoke, **permanent delete** with a confirm that explains the effect, copy-ready snippets); Audit (this game, search, range). Servers, Clients and Overview refresh every 10 s with an "Updated Xs ago" label and pause/refresh buttons; timers stop when leaving. Every table uses the shared `/admin/js/table.js` (sortable headers with `aria-sort`, page sizes 10/25/50/100 remembered, "page x of y", total, empty and loading states; server-side `limit/offset/sort/dir` for players, servers, clients, audit). **Password**: change password in Account (current + new + repeat, strength hint, show/hide; the returned token replaces the session) and a **Forgot password?** screen that redeems the operator's one-time reset code. Keyboard operable, Escape closes dialogs, async errors announced (`role="alert"`), usable down to 360 px.
 - **Operator and developer management (hosted)**: delete a developer with all games and data (typed-email confirmation, audit kept), one-time password reset codes (1 h, single use) and `POST /v1/dev/password` / `POST /v1/dev/password-reset`, permanent key delete (`DELETE .../keys/:keyId?permanent=true`), player ban / unban (`players.banned_at`), server remove.
 - **Game manager API** `/v1/dev/games/:id/{overview,players,servers,clients,audit}` (owner only) mirrored read-only under `/v1/admin/games/:id/...` plus `/keys`; documented in docs/02-hosted-mode.md section 8.
 - Server-side paging and whitelisted sorting (`limit offset sort dir`) for developers, games, audit, players; audit filters by developer, game, action text and time range; audit rows keep developer id/email and game after deletion; `GET /v1/admin/players`; `?developerId=` on the overview.

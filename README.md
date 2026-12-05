@@ -127,7 +127,7 @@ Hosted-only developer API (`/v1/dev/*`: signup, login, games, keys, usage, delet
 Game manager API (overview, players, servers, clients, audit, ban, key delete), password change and reset codes, developer delete and paged/sorted operator lists: **[docs/02-hosted-mode.md section 8](docs/02-hosted-mode.md)**.
 
 ### Developer portal (`/portal/`, hosted mode)
-A web form for developers on a hosted backend: sign up (operator approves in the dashboard), log in, create games (public Game ID), create/rotate/revoke server, build and dev keys (secret shown once), copy-ready Unreal settings and server launch commands, usage, delete player or game data. Same CSP and design as the dashboard. `GET /v1/dev/info` (public, rate limited) returns `{hosted, name?}`; with `HOSTED_MODE=false` the page only shows a notice. See [docs/02-hosted-mode.md](docs/02-hosted-mode.md) section 5.
+A web UI for developers on a hosted backend: sign up (operator approves in the dashboard), log in, change password, reset a forgotten password with a one-time code from the operator (no email system), create games (public Game ID) and manage each one in tabs: **Overview** (players, servers, relay clients, saves, achievements, quota bars), **Players** (search, ban/unban, delete data), **Servers** (remove), **Clients**, **Keys** (create, rotate, revoke, delete permanently, copy-ready settings), **Audit**, **Danger zone**. Live tabs refresh every 10 s (pause button). All tables sort and page. Same CSP and design as the dashboard. `GET /v1/dev/info` (public, rate limited) returns `{hosted, name?}`; with `HOSTED_MODE=false` the page only shows a notice. See [docs/02-hosted-mode.md](docs/02-hosted-mode.md) section 5.0.
 
 ### Other
 `GET /health` → `{ok, version}`

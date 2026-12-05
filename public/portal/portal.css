@@ -27,17 +27,27 @@ main.narrow { max-width: 460px; }
 .auth .mark { justify-self: center; }
 .auth h1 { margin: 0; font-size: 18px; text-align: center; }
 .auth p.lead { margin: 0; text-align: center; color: var(--muted); }
-.fld { display: grid; gap: 5px; }
+/* One control style for every text input and select inside a .fld, so a form never mixes heights.
+   (Before: auth-form rules gave inputs 42px while .keyform gave selects 36px, and an always-present empty hint line made the
+   Name column taller, so with bottom alignment Name and Kind sat at different heights.) */
+.fld { display: grid; gap: 5px; align-content: start; min-width: 0; margin: 0; }
 .fld > label { color: var(--muted); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
-.fld input[type=text], .fld input[type=email], .fld input[type=password], .fld input:not([type]) {
-  width: 100%; height: 42px; padding: 0 12px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 12px;
+.fld input:not([type=checkbox]), .fld select {
+  display: block; width: 100%; min-width: 0; height: 40px; padding: 0 12px; background: var(--bg-alt); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; text-overflow: ellipsis;
 }
-.fld input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.fld select { padding-right: 30px; }
+.fld input:focus-visible, .fld select:focus-visible, .toolbar input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input::placeholder { color: var(--muted); opacity: .75; }
+select option { background: var(--surface); color: var(--text); }
 .fld .hint { color: var(--muted); font-size: 12px; min-height: 1.3em; }
 .pw { display: flex; gap: 6px; }
 .pw input { flex: 1; }
-.pw .btn { height: 42px; }
+.pw .btn { height: 40px; }
 .auth .btn.primary { height: 42px; width: 100%; }
+.pwform { display: grid; gap: 12px; max-width: 420px; }
+.msg.ok { color: var(--ok); }
+.pwform .msg { text-align: left; }
 .auth .alt { text-align: center; color: var(--muted); font-size: 13px; margin: 0; }
 .msg { margin: 0; min-height: 1.3em; font-size: 13px; text-align: center; color: var(--bad); }
 .msg.info { color: var(--warn); }
@@ -81,12 +91,11 @@ main.narrow { max-width: 460px; }
 .kind.dev { color: var(--warn); border-color: var(--warn); }
 .kind.build { color: var(--ok); border-color: var(--ok); }
 .table td.keyname { font-weight: 600; overflow-wrap: anywhere; }
-.keyform { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; }
-.keyform .fld { flex: 1; min-width: 140px; }
-.keyform input, .keyform select, .confirm select {
-  height: 36px; padding: 0 10px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px; width: 100%;
-}
-.state.revoked i, .state.expired i { background: var(--bad); }
+.keyform { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 14px; }
+.keyform .fld { flex: 1 1 180px; }
+.keyform .btn.primary { height: 40px; flex: none; }
+.state.revoked i, .state.expired i, .state.bad i { background: var(--bad); }
+.state.idle i { background: var(--muted); }
 .state.active i { background: var(--ok); }
 .state.expiring i { background: var(--warn); }
 
@@ -105,8 +114,9 @@ pre.code {
 .card.danger h3, .card.danger h3 .ic { color: var(--bad); }
 .dz { display: grid; gap: 14px; }
 .dz-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-.dz-row .fld { flex: 1; min-width: 220px; margin: 0; }
-.dz-row input { height: 36px; padding: 0 10px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px; width: 100%; }
+.dz-row { align-items: flex-end; }
+.dz-row .fld { flex: 1 1 220px; }
+.dz-row .btn { height: 40px; }
 .btn.fill-bad { background: var(--bad); border-color: var(--bad); color: var(--on-accent); }
 .btn.fill-bad:hover { box-shadow: 0 0 0 4px color-mix(in srgb, var(--bad) 28%, transparent); }
 .btn[disabled] { opacity: .5; cursor: not-allowed; }
@@ -124,18 +134,60 @@ pre.code {
 }
 .check { display: flex; gap: 10px; align-items: center; cursor: pointer; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
-.confirm select { width: 100%; }
 
 @media (max-width: 760px) {
   .tabs a span { display: none; }
   .brand-name { display: none; }
   .games { grid-template-columns: 1fr; }
-  .table.stack thead { display: none; }
-  .table.stack tr { display: block; padding: 8px 0; border-top: 1px solid var(--border); }
-  .table.stack td { display: flex; justify-content: space-between; gap: 12px; border: 0; padding: 4px 8px; text-align: right; }
-  .table.stack td::before { content: attr(data-l); color: var(--muted); font-size: 12px; text-align: left; }
+  .gtab span { display: none; }
+  .gtab[aria-selected="true"] span { display: inline; }
+  .auth { padding: 20px 16px; }
 }
 
 .offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
 a.btn { text-decoration: none; color: var(--text); }
 a.btn.primary { color: var(--on-accent); }
+
+/* game manager */
+.sections > * { min-width: 0; }
+.gtabs { display: flex; gap: 4px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; scrollbar-width: thin; }
+.gtab { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; flex: none; background: none; border: 0; border-radius: 9px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.gtab:hover { color: var(--text); }
+.gtab[aria-selected="true"] { background: var(--surface-2); color: var(--accent); box-shadow: inset 0 0 0 1px var(--border); }
+.gtab.bad .ic { color: var(--bad); }
+.gtab:focus-visible, .panel:focus-visible, pre.code:focus-visible, .scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.panel { display: grid; gap: 14px; align-content: start; min-height: 320px; min-width: 0; outline: none; }
+.livebar { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.livebar .live { margin-right: 0; }
+.grow { flex: 1; }
+.wrapit { flex-wrap: wrap; }
+.kpi .value { min-height: 33px; }
+.kpi .sub { min-height: 1.4em; }
+.tops { display: grid; gap: 8px; align-content: start; }
+.toolbar { margin-bottom: 0; }
+.toolbar input[type=search] { flex: 1 1 200px; max-width: 320px; min-width: 0; height: 36px; padding: 0 12px; background: var(--bg-alt); color: var(--text); border: 1px solid var(--border); border-radius: 10px; }
+.toolbar select { height: 36px; background: var(--bg-alt); color: var(--text); }
+.panel > .msg, .panel > .livebar + .msg { text-align: left; min-height: 0; }
+.panel > .msg:empty { display: none; }
+.tbl-wrap { min-width: 0; }
+.tbl-wrap .scroll { max-width: 100%; }
+.card > .tbl-wrap { margin-top: 2px; }
+.idcell { display: inline-flex; align-items: center; gap: 6px; }
+.idcell code, .table code { font: 12px var(--mono); }
+code.url { white-space: nowrap; }
+.table td { vertical-align: middle; }
+.table td .row { flex-wrap: nowrap; }
+tr.banned td { background: color-mix(in srgb, var(--bad) 6%, transparent); }
+.badge.revoked, .badge.expired { color: var(--bad); border-color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.badge.expiring { color: var(--warn); border-color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.empty.loading { opacity: .8; }
+.pager { padding-top: 10px; }
+.th-sort { min-height: 24px; }
+.theme-note { color: var(--muted); }
+@media (max-width: 760px) {
+  .head h1 { flex-basis: 100%; }
+  .gid code { font-size: 15px; }
+  .pager-gap { display: none; }
+  .card { padding: 12px; }
+  main { padding-left: 10px; padding-right: 10px; }
+}

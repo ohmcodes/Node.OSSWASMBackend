@@ -44,6 +44,9 @@ describe("developer portal files", () => {
     app = await buildApp(config());
     expect((await app.inject({ url: "/admin/css/dashboard.css" })).statusCode).toBe(200);
     expect((await app.inject({ url: "/admin/js/theme.js" })).statusCode).toBe(200);
+    const table = await app.inject({ url: "/admin/js/table.js" });
+    expect(table.statusCode).toBe(200);
+    expect(table.headers["content-security-policy"]).toContain("script-src 'self'");
   });
 
   it("does not serve anything outside the portal folder or unknown types", async () => {
@@ -80,6 +83,32 @@ describe("developer portal source rules", () => {
     expect(js).not.toMatch(/localStorage\.setItem\(\s*TOKEN_KEY/); // the session token never goes to localStorage
     expect(js).not.toMatch(/console\./); // secrets are never logged
     expect(js).not.toMatch(/location\.(hash|search)\s*=\s*[^;]*key/i);
+  });
+
+  it("links the shared table helper and only same-origin scripts", () => {
+    expect(html).toContain('src="../admin/js/table.js"');
+    expect(html).toContain('src="portal.js"');
+    const srcs = [...html.matchAll(/<script[^>]*src="([^"]+)"/gi)].map((m) => m[1]);
+    for (const src of srcs) expect(src).toMatch(/^(\.\.\/admin\/js\/|portal\.js)/);
+    expect(html.indexOf("table.js")).toBeLessThan(html.indexOf("portal.js"));
+  });
+
+  it("has the game manager tabs, password screens and permanent key delete", () => {
+    for (const tab of ["overview", "players", "servers", "clients", "keys", "audit", "danger"]) expect(js).toContain(`["${tab}"`);
+    expect(js).toContain("?permanent=true");
+    expect(js).toContain("/v1/dev/password-reset");
+    expect(js).toContain('"/v1/dev/password"');
+    expect(js).toContain("#/reset");
+    expect(js).toMatch(/OSSTable\.create/);
+    expect(js).toMatch(/clearInterval/); // refresh timers are stopped when leaving a tab
+    expect(js).toContain("\"unban\"");
+  });
+
+  it("forms and dialogs keep one control height, wrap tabs and scroll tables inside their box", () => {
+    expect(css).toMatch(/\.fld input:not\(\[type=checkbox\]\), \.fld select \{[^}]*height: 40px/);
+    expect(css).toMatch(/\.gtabs \{[^}]*overflow-x: auto/);
+    expect(css).toContain("select option");
+    expect(css).not.toMatch(/\.keyform input/); // the old rule that fought the shared field style
   });
 
   it("only has the expected files", () => {

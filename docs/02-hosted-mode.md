@@ -105,13 +105,28 @@ Open `<your backend>/portal/` in a browser. It does everything below without cur
    before the operator approves is refused (`pending_approval`); rejected and suspended accounts get their own message.
 2. **Log in**, then **My games > Create game**. Each game card shows the public **Game ID** (copy button) and its usage
    against the quotas.
-3. Open a game: create **server / build / dev keys**, rotate (choose how long the old key keeps working) or revoke them.
-   A new key is shown **once** in a dialog that cannot be closed until you tick "I saved it"; the page does not keep it.
-4. The same page shows ready-to-copy values filled with the real Game ID and this backend's URL: the Unreal Project
-   Settings (Backend Url, Game Id, Build Key), a PowerShell block that starts the dedicated server, the web relay value
-   `-WebRelay=<host>:443/g/<Game ID>` and the achievements publish command. Secrets are always placeholders
-   (`<paste server key>`), the page never inserts one.
-5. **Data**: delete one player's data by player id, or delete the game (type its Game ID to confirm).
+3. Open a game. It is a **game manager** with tabs (icon first, the address is `#/game/<id>/<tab>`, the last tab is remembered):
+   - **Overview**: players (total, new and seen in 24 h, online), live servers, relay clients now, save data, achievements,
+     leaderboards, and quota bars (they turn amber near 75 % and red near 90 %).
+   - **Players**: search by name or ID, "Banned only" filter, sortable columns, paging. Row actions: **ban / unban** (optional
+     reason, kept in the audit log; a banned player cannot log in and their token stops working) and **delete this player's data**.
+   - **Servers**: all registered servers (live or stale, players/max, map, mode, version, region, connect URL, heartbeat age, the
+     server key that registered it). **Remove** drops a stale or rogue server and disconnects browsers relayed to it.
+   - **Clients**: browser relay sessions open right now.
+   - **Keys**: create **server / build / dev keys**, **rotate** (choose how long the old key keeps working), **revoke**, or
+     **delete permanently** (any key, also revoked ones). Permanent delete asks first: a server key's servers stop and are removed;
+     deleting the last active build key means the game no longer requires a build key; it cannot be undone. A new key is shown
+     **once** in a dialog that cannot be closed until you tick "I saved it". Below the table are ready-to-copy values filled with
+     the real Game ID and this backend's URL (Unreal Project Settings, the PowerShell block that starts the dedicated server,
+     the web relay value, the achievements publish command); secrets are always placeholders.
+   - **Audit**: this game's audit rows (search, time range).
+   - **Danger zone**: delete one player's data by ID, or delete the game (type its Game ID).
+   Servers, Clients and Overview refresh every 10 s while the tab is visible ("Updated Xs ago", pause and refresh buttons); the
+   timer stops when you leave. Every table sorts (click a header), pages (10 / 25 / 50 / 100, remembered) and shows its total.
+4. **Account**: change your password (current, new, repeat; at least 10 characters). Your other sessions end and this one carries on.
+5. **Forgot password?** (login screen): there is no email system. Ask the operator for a reset code (dashboard, Developers, key
+   icon). Enter your email, the code and a new password. The code works once and is valid for 1 hour; five wrong guesses delete
+   it; every failure shows the same message; too many tries show a "wait and retry" message.
 
 The session token is kept in memory and `sessionStorage` only (12 h). The portal has the same strict CSP as the dashboard
 (no inline script/style, no external resources). On a self-hosted backend (`HOSTED_MODE=false`) it only shows a notice;
