@@ -5,7 +5,11 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
 COPY src ./src
-RUN npx tsc -p tsconfig.json
+COPY website ./website
+# SITE_URL (optional build arg) = public https address, used for canonical links and sitemap.xml of the website.
+ARG SITE_URL=
+ENV SITE_URL=$SITE_URL
+RUN npx tsc -p tsconfig.json && node website/functions/build.js
 
 # ---- runtime ----
 FROM node:24-alpine
@@ -18,6 +22,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY public ./public
+# Only the built website (plain HTML/CSS/JS). Sources and dev dependencies (marked) stay in the build stage.
+COPY --from=build /app/website/dist ./website/dist
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]

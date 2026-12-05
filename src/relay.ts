@@ -30,6 +30,8 @@ export interface RelaySession {
   host: string;
   port: number;
   since: number;
+  /** Game this connection was opened for (null in self-host mode when none was given). */
+  gameId: string | null;
   /** Datagrams and bytes browser -> server (up) and server -> browser (down). */
   datagramsUp: number;
   datagramsDown: number;
@@ -179,14 +181,14 @@ export default async function relayPlugin(app: FastifyInstance) {
       if (state.connections >= config.relayMaxTotal) return refuse(socket, "503 Service Unavailable", "busy");
       if ((perIp.get(ip) ?? 0) >= config.relayMaxPerIp) return refuse(socket, "429 Too Many Requests", "per-ip limit", { ip });
 
-      wss.handleUpgrade(request, socket, head, (ws) => bridge(ws, host, port, ip, origin ?? ""));
+      wss.handleUpgrade(request, socket, head, (ws) => bridge(ws, host, port, ip, origin ?? "", game ?? null));
     })().catch((err) => {
       app.log.warn({ err }, "relay upgrade failed");
       socket.destroy();
     });
   });
 
-  function bridge(ws: WebSocket, host: string, port: number, ip: string, origin: string) {
+  function bridge(ws: WebSocket, host: string, port: number, ip: string, origin: string, gameId: string | null) {
     state.connections++;
     state.totals.opened++;
     perIp.set(ip, (perIp.get(ip) ?? 0) + 1);
@@ -196,7 +198,7 @@ export default async function relayPlugin(app: FastifyInstance) {
     let windowStart = now();
     let windowCount = 0;
     const session: RelaySession = {
-      id: randomUUID(), ip, origin, host, port, since: now(),
+      id: randomUUID(), ip, origin, host, port, since: now(), gameId,
       datagramsUp: 0, datagramsDown: 0, bytesUp: 0, bytesDown: 0,
       close: (reason) => finish(reason),
     };

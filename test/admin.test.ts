@@ -214,7 +214,7 @@ describe("dashboard files", () => {
 
 describe("dashboard files: developers area", () => {
   const publicDir = join(process.cwd(), "public");
-  const files = ["index.html", "js/app.js", "js/theme.js", "css/dashboard.css"];
+  const files = ["index.html", "js/app.js", "js/table.js", "js/theme.js", "css/dashboard.css"];
 
   it("serves the developers code with the unchanged CSP", async () => {
     const page = await get("/admin/");
@@ -243,7 +243,7 @@ describe("dashboard files: developers area", () => {
     for (const f of files) {
       const text = readFileSync(join(publicDir, f), "utf8");
       expect(text, f).not.toMatch(/https?:\/\/(?!www\.w3\.org\/)/);
-      if (f === "js/app.js") expect(text).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+      if (f === "js/app.js" || f === "js/table.js") expect(text).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
     }
   });
 });

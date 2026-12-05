@@ -9,6 +9,7 @@ import { startSampler, systemInfo } from "../metrics.js";
 import { parseConnectUrl } from "../relay.js";
 import { newRecoveryCodes, newSecret, otpauthUri, verifyTotp } from "../totp.js";
 import { VERSION } from "../app.js";
+import { type PageQuery, type PageSpec, likePattern, pagingProps, resolvePage } from "../paging.js";
 import { registerHostedAdmin } from "./admin-hosted.js";
 
 /**
@@ -282,24 +283,37 @@ export default async function adminRoutes(app: FastifyInstance) {
     return { ok: true, version: VERSION };
   });
 
-  app.get<{ Querystring: { gameId?: string } }>(
+  app.get<{ Querystring: { gameId?: string; developerId?: string } }>(
     "/v1/admin/overview",
     {
       preHandler: requireAdmin,
       ...apiConfig,
-      schema: { querystring: { type: "object", properties: { gameId: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$" } } } },
+      schema: {
+        querystring: {
+          type: "object",
+          properties: { gameId: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$" }, developerId: { type: "string", maxLength: 64 } },
+        },
+      },
     },
     async (request, reply) => {
     noStore(reply);
     const t = now();
-    // Optional ?gameId= narrows servers, players and counts to one game.
+    // Optional ?gameId= narrows servers, players and counts to one game; ?developerId= (hosted) to all games of one developer.
     const gameId = request.query.gameId;
-    const only = gameId ? " WHERE game_id = ?" : "";
-    const gp: string[] = gameId ? [gameId] : [];
+    const developerId = config.hostedMode && !gameId ? request.query.developerId : undefined;
+    const cond = gameId ? "game_id = ?" : developerId ? "game_id IN (SELECT id FROM games WHERE developer_id = ?)" : "1 = 1";
+    const only = gameId || developerId ? ` WHERE ${cond}` : "";
+    const gp: string[] = gameId ? [gameId] : developerId ? [developerId] : [];
+    const gameInfo = gameLookup();
     const rows = db
       .prepare(`SELECT * FROM servers${only} ORDER BY last_heartbeat DESC, name ASC LIMIT 1000`)
       .all(...gp) as unknown as ServerRow[];
-    const sessions = [...app.relay.sessions.values()];
+    const filtered = config.hostedMode && (gameId !== undefined || developerId !== undefined);
+    const sessions = [...app.relay.sessions.values()].filter((s) => {
+      if (!filtered) return true;
+      if (!s.gameId) return false;
+      return gameId ? s.gameId === gameId : gameInfo(s.gameId)?.developerId === developerId;
+    });
 
     const servers = rows.map((row) => {
       const target = parseConnectUrl(row.connect_url);
@@ -317,6 +331,9 @@ export default async function adminRoutes(app: FastifyInstance) {
         id: row.id,
         name: row.name,
         gameId: row.game_id,
+        gameName: gameInfo(row.game_id)?.name ?? null,
+        developerId: gameInfo(row.game_id)?.developerId ?? null,
+        developerEmail: gameInfo(row.game_id)?.developerEmail ?? null,
         region: row.region,
         map: row.map,
         mode: row.mode,
@@ -340,7 +357,7 @@ export default async function adminRoutes(app: FastifyInstance) {
       })?.name ?? null;
 
     const count = (table: string, extra = "", ...params: number[]) =>
-      (db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${gameId ? "game_id = ?" : "1 = 1"}${extra}`).get(...gp, ...params) as { n: number }).n;
+      (db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ${cond}${extra}`).get(...gp, ...params) as { n: number }).n;
     const recent = db
       .prepare(`SELECT id, display_name, created_at, last_seen_at FROM players${only} ORDER BY last_seen_at DESC LIMIT 25`)
       .all(...gp) as { id: string; display_name: string; created_at: number; last_seen_at: number }[];
@@ -363,12 +380,17 @@ export default async function adminRoutes(app: FastifyInstance) {
       relay: {
         enabled: config.relayEnabled,
         connections: app.relay.connections,
+        /** Sessions that match the current ?gameId= / ?developerId= filter (all of them without a filter). */
+        shown: sessions.length,
         totals: app.relay.totals,
         sessions: sessions
           .sort((a, b) => a.since - b.since)
           .slice(0, 500)
           .map((s) => ({
             id: s.id,
+            gameId: s.gameId,
+            gameName: s.gameId ? (gameInfo(s.gameId)?.name ?? null) : null,
+            developerEmail: s.gameId ? (gameInfo(s.gameId)?.developerEmail ?? null) : null,
             ip: s.ip,
             origin: s.origin,
             target: `${s.host}:${s.port}`,
@@ -395,8 +417,75 @@ export default async function adminRoutes(app: FastifyInstance) {
       system: systemInfo(config.databasePath, sampler.container),
       hostedMode: config.hostedMode,
       gameId: gameId ?? null,
+      developerId: developerId ?? null,
     };
   });
+
+  /** game id -> {name, developer} for the rows of one response (hosted mode; undefined for unknown games). */
+  function gameLookup() {
+    const cache = new Map<string, { name: string; developerId: string | null; developerEmail: string | null } | undefined>();
+    const stmt = db.prepare("SELECT g.name, g.developer_id, d.email FROM games g LEFT JOIN developers d ON d.id = g.developer_id WHERE g.id = ?");
+    return (id: string) => {
+      if (!cache.has(id)) {
+        const r = stmt.get(id) as { name: string; developer_id: string | null; email: string | null } | undefined;
+        cache.set(id, r ? { name: r.name, developerId: r.developer_id, developerEmail: r.email } : undefined);
+      }
+      return cache.get(id);
+    };
+  }
+
+  /** Players across games (paged, sortable); ?gameId= or ?developerId= narrow it. Works in both modes. */
+  const PLAYERS_PAGE: PageSpec = {
+    sorts: {
+      name: "p.display_name COLLATE NOCASE", game: "COALESCE(g.name, p.game_id) COLLATE NOCASE", developer: "COALESCE(d.email, '') COLLATE NOCASE",
+      createdAt: "p.created_at", lastSeen: "p.last_seen_at",
+    },
+    defaultSort: "lastSeen", defaultDir: "desc", defaultLimit: 25, maxLimit: 200, tieBreak: "p.id",
+  };
+  app.get<{ Querystring: PageQuery & { gameId?: string; developerId?: string; search?: string } }>(
+    "/v1/admin/players",
+    {
+      preHandler: requireAdmin,
+      ...apiConfig,
+      schema: {
+        querystring: {
+          type: "object",
+          properties: {
+            ...pagingProps(PLAYERS_PAGE),
+            gameId: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$" },
+            developerId: { type: "string", maxLength: 64 },
+            search: { type: "string", maxLength: 64 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      const where: string[] = [];
+      const p: string[] = [];
+      if (request.query.gameId) { where.push("p.game_id = ?"); p.push(request.query.gameId); }
+      else if (request.query.developerId && config.hostedMode) { where.push("g.developer_id = ?"); p.push(request.query.developerId); }
+      const search = request.query.search?.trim();
+      if (search) { where.push("(p.display_name LIKE ? ESCAPE '\\' OR p.id LIKE ? ESCAPE '\\')"); p.push(likePattern(search), likePattern(search)); }
+      const clause = where.length ? ` WHERE ${where.join(" AND ")}` : "";
+      const join = "FROM players p LEFT JOIN games g ON g.id = p.game_id LEFT JOIN developers d ON d.id = g.developer_id";
+      const page = resolvePage(PLAYERS_PAGE, request.query);
+      const total = (db.prepare(`SELECT COUNT(*) AS n ${join}${clause}`).get(...p) as { n: number }).n;
+      const rows = db
+        .prepare(`SELECT p.id, p.display_name, p.game_id, p.created_at, p.last_seen_at, p.banned_at, g.name AS game_name, d.id AS developer_id, d.email AS developer_email ${join}${clause}${page.orderSql}`)
+        .all(...p, ...page.params) as unknown as {
+          id: string; display_name: string; game_id: string; created_at: number; last_seen_at: number; banned_at: number | null;
+          game_name: string | null; developer_id: string | null; developer_email: string | null;
+        }[];
+      return {
+        now: now(), total, limit: page.limit, offset: page.offset, sort: page.sort, dir: page.dir,
+        items: rows.map((r) => ({
+          id: r.id, name: r.display_name, gameId: r.game_id, gameName: r.game_name, developerId: r.developer_id, developerEmail: r.developer_email,
+          createdAt: r.created_at, lastSeen: r.last_seen_at, banned: r.banned_at !== null,
+        })),
+      };
+    },
+  );
 
   /** Metric samples newer than ?since=<ms epoch> (omit for the last hour). One sample every 10 s. */
   app.get<{ Querystring: { since?: number } }>(

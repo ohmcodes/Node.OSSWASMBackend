@@ -1,0 +1,100 @@
+[
+  {
+    "id": "backend",
+    "group": "core",
+    "name": "Relay and Backend",
+    "version": "0.1.0",
+    "platform": "Docker / Node 22+",
+    "released": false,
+    "summary": "The server you host: server list, login, tickets, leaderboards, saves, achievements and the WebSocket to UDP relay.",
+    "requirements": [
+      "Node.js 22.13 or newer, or any Docker host",
+      "A domain with HTTPS for online use"
+    ],
+    "quickStart": [
+      "git clone https://github.com/ohmcodes/Node.OSSWASMBackend.git",
+      "cd Node.OSSWASMBackend",
+      "npm install",
+      "npm run dev"
+    ],
+    "links": [
+      {
+        "label": "Source on GitHub",
+        "href": "https://github.com/ohmcodes/Node.OSSWASMBackend"
+      },
+      {
+        "label": "Deploy guide",
+        "href": "/tutorials/deploy-backend/"
+      }
+    ]
+  },
+  {
+    "id": "plugin",
+    "group": "core",
+    "name": "OSS WASM Plugin",
+    "version": "0.1.0",
+    "platform": "Unreal Engine 5.9 (C++ project)",
+    "released": false,
+    "summary": "The OnlineSubsystemWASM plugin: Blueprint nodes, C++ API, premade widgets and the browser fetch bridge.",
+    "requirements": [
+      "Unreal Engine 5.9 (tested on 5.9 Preview 2 source build)",
+      "A C++ project"
+    ],
+    "links": [
+      {
+        "label": "Source on GitHub",
+        "href": "https://github.com/ohmcodes/UE59.Plugin.OSS.WASM"
+      },
+      {
+        "label": "Activate guide",
+        "href": "/tutorials/activate-and-use-oss-wasm/"
+      }
+    ]
+  },
+  {
+    "id": "sample-server",
+    "group": "core",
+    "name": "Sample Dedicated Server",
+    "version": "0.1.0",
+    "platform": "Windows Server target",
+    "released": false,
+    "summary": "A Third Person sample packaged as a dedicated server that registers with the backend and verifies join tickets.",
+    "requirements": [
+      "Same engine version as the client",
+      "UDP port reachable from the relay"
+    ],
+    "links": [
+      {
+        "label": "Source on GitHub",
+        "href": "https://github.com/ohmcodes/UE59.OSSWASM_SampleBuildClientServer"
+      },
+      {
+        "label": "Package guide",
+        "href": "/tutorials/package-dedicated-server/"
+      }
+    ]
+  },
+  {
+    "id": "sample-client",
+    "group": "core",
+    "name": "Sample Client (Web and PC)",
+    "version": "0.1.0",
+    "platform": "Wasm (browser) and Win64",
+    "released": false,
+    "summary": "The same sample project as a web build you can host on itch.io, plus a Win64 client for cross-play tests.",
+    "requirements": [
+      "A WebGPU capable browser",
+      "itch.io: enable the SharedArrayBuffer option on the embed"
+    ],
+    "links": [
+      {
+        "label": "Source on GitHub",
+        "href": "https://github.com/ohmcodes/UE59.OSSWASM_SampleBuildClientServer"
+      },
+      {
+        "label": "Web client guide",
+        "href": "/tutorials/package-wasm-client/"
+      }
+    ]
+  }
+]

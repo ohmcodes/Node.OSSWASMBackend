@@ -176,6 +176,8 @@ CREATE INDEX IF NOT EXISTS api_keys_game ON api_keys(game_id);
 CREATE INDEX IF NOT EXISTS games_developer ON games(developer_id);
 CREATE UNIQUE INDEX IF NOT EXISTS installs_player ON installs(game_id, player_id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS audit_developer ON audit_log(developer_id);
+CREATE INDEX IF NOT EXISTS audit_game ON audit_log(game_id);
 `;
 
 const hasColumn = (db: Db, table: string, column: string): boolean =>
@@ -186,6 +188,38 @@ const hasColumn = (db: Db, table: string, column: string): boolean =>
  * rebuilt (create new, copy with game_id 'default', drop, rename) in one transaction. Only runs for the old shape.
  */
 function migrate(db: Db): void {
+  migrateTables(db);
+  migrateColumns(db);
+}
+
+/** Columns added after the first release. Safe to run on every start. */
+function migrateColumns(db: Db): void {
+  if (!hasColumn(db, "players", "banned_at")) db.exec("ALTER TABLE players ADD COLUMN banned_at INTEGER");
+  const developerColumns = [
+    ["reset_hash", "TEXT"],
+    ["reset_expires", "INTEGER"],
+    ["reset_attempts", "INTEGER NOT NULL DEFAULT 0"],
+    ["token_version", "INTEGER NOT NULL DEFAULT 0"],
+  ] as const;
+  for (const [column, type] of developerColumns) {
+    if (!hasColumn(db, "developers", column)) db.exec(`ALTER TABLE developers ADD COLUMN ${column} ${type}`);
+  }
+  if (!hasColumn(db, "audit_log", "developer_id")) {
+    // Audit rows carry the developer (id and email) and game they are about, copied at write time, so filters keep
+    // working after the developer or game is deleted. Old rows are filled in best effort from what still exists.
+    db.exec("ALTER TABLE audit_log ADD COLUMN developer_id TEXT");
+    db.exec("ALTER TABLE audit_log ADD COLUMN developer_email TEXT");
+    db.exec("ALTER TABLE audit_log ADD COLUMN game_id TEXT");
+    db.exec(`
+      UPDATE audit_log SET game_id = target WHERE target IN (SELECT id FROM games);
+      UPDATE audit_log SET developer_id = substr(actor, 5) WHERE actor LIKE 'dev:%' AND substr(actor, 5) IN (SELECT id FROM developers);
+      UPDATE audit_log SET developer_id = target WHERE developer_id IS NULL AND action LIKE 'developer.%' AND target IN (SELECT id FROM developers);
+      UPDATE audit_log SET developer_id = (SELECT developer_id FROM games WHERE games.id = audit_log.game_id) WHERE developer_id IS NULL AND game_id IS NOT NULL;
+      UPDATE audit_log SET developer_email = (SELECT email FROM developers WHERE developers.id = audit_log.developer_id) WHERE developer_id IS NOT NULL;`);
+  }
+}
+
+function migrateTables(db: Db): void {
   if (!hasColumn(db, "servers", "game_id")) {
     db.exec("ALTER TABLE servers ADD COLUMN game_id TEXT NOT NULL DEFAULT 'default'");
   }

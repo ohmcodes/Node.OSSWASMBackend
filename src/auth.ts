@@ -22,6 +22,8 @@ export interface JoinTicketClaims {
 export interface DeveloperClaims {
   typ: "dev";
   sub: string;
+  /** Session version: a password change or reset bumps developers.token_version, which ends every older session. Missing = 0. */
+  ver?: number;
 }
 
 /** Admin dashboard tokens: challenge (key accepted, code pending), enroll (key accepted, 2FA not set up), session. */
@@ -74,7 +76,8 @@ export async function playerClaims(request: FastifyRequest): Promise<PlayerClaim
     const { config, db } = request.server;
     if (claimsGame(claims, config.hostedMode) !== request.gameId) return undefined;
     // Hosted: a deleted player's token stops working at once instead of living out its hour.
-    if (config.hostedMode && !db.prepare("SELECT 1 FROM players WHERE game_id = ? AND id = ?").get(request.gameId, claims.sub)) return undefined;
+    // A banned player's token stops working the same way.
+    if (config.hostedMode && !db.prepare("SELECT 1 FROM players WHERE game_id = ? AND id = ? AND banned_at IS NULL").get(request.gameId, claims.sub)) return undefined;
     return claims;
   } catch {
     return undefined;

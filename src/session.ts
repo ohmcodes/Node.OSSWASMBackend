@@ -10,6 +10,10 @@ export interface PlayerRow {
   created_at: number;
 }
 
+/** True when the developer of the game banned this player (hosted mode; the column is always NULL in self-host mode). */
+export const isBanned = (db: Db, gameId: string, playerId: string): boolean =>
+  db.prepare("SELECT 1 FROM players WHERE game_id = ? AND id = ? AND banned_at IS NOT NULL").get(gameId, playerId) !== undefined;
+
 /** A short-lived access token for a player of one game. */
 export function issueToken(app: FastifyInstance, gameId: string, row: PlayerRow) {
   const expiresIn = app.config.playerTokenTtl;
@@ -44,6 +48,7 @@ export function rotateInstall(db: Db, gameId: string, playerId: string): { id: s
 
 /** Full login response: token + player + install credential. undefined = the player was revoked. */
 export function issueLogin(app: FastifyInstance, gameId: string, row: PlayerRow) {
+  if (isBanned(app.db, gameId, row.id)) return undefined;
   const install = rotateInstall(app.db, gameId, row.id);
   if (!install) return undefined;
   return { ...issueToken(app, gameId, row), install };

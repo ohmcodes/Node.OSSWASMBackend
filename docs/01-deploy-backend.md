@@ -12,6 +12,7 @@ Contents:
 6. [Updating and backups](#6-updating-and-backups)
 7. [Optional: Log in with itch.io](#7-optional-log-in-with-itchio)
 8. [Admin dashboard](#8-admin-dashboard)
+9. [Home page (website)](#9-home-page-website)
 
 ---
 
@@ -244,3 +245,11 @@ Notes: the Docker panel reads the container's own cgroup, so it shows the contai
 does not need the Docker socket and cannot see other containers. The authenticator secret is stored in the database
 (`admin_2fa` table) on the `/data` volume, so keep that volume private. Put `/admin/` behind your proxy's HTTPS like
 the API (section 4); the key and session token must never travel over plain http.
+
+## 9. Home page (website)
+
+With `LANDING_ENABLED=true` (the default when `HOSTED_MODE=true`) the backend also serves the project website at its
+home page `/`, with **Developer login** and **Register as a developer** links to `/portal/`. The site is built into the
+image (`website/dist`), so there is nothing extra to run. Set `LANDING_ENABLED=false` to serve no website, or `true` on a
+self-host backend if you want the public pages there. The pages use only your own origin (no external fonts or scripts).
+Optional build argument `SITE_URL=https://your.domain` adds canonical links and a sitemap. Details: `docs/website.md`.

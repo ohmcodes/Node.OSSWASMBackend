@@ -5,7 +5,7 @@ import { countPlayers } from "../data.js";
 import { now } from "../db.js";
 import { quotasFor } from "../game.js";
 import { randomGuestName, sanitizeDisplayName } from "../names.js";
-import { issueLogin, issueToken, type PlayerRow } from "../session.js";
+import { isBanned, issueLogin, issueToken, type PlayerRow } from "../session.js";
 
 const displayName = { type: "string", minLength: 1, maxLength: 32 } as const;
 
@@ -91,7 +91,7 @@ export default async function authRoutes(app: FastifyInstance) {
         .get(request.body.installId, request.gameId) as { id: string; player_id: string; secret_hash: string; revoked_at: number | null } | undefined;
       if (!row || row.revoked_at !== null || !safeEqual(row.secret_hash, sha256(request.body.secret))) return denied();
       const player = findById.get(request.gameId, row.player_id) as PlayerRow | undefined;
-      if (!player) return denied();
+      if (!player || isBanned(db, request.gameId, player.id)) return denied();
       db.prepare("UPDATE installs SET last_used_at = ? WHERE id = ?").run(now(), row.id);
       touch.run(now(), request.gameId, player.id);
       return issueToken(app, request.gameId, player);

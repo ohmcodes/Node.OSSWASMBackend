@@ -1,5 +1,7 @@
 node_modules
 dist
+website/dist
+website/node_modules
 data
 scripts/out
 test

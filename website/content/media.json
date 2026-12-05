@@ -1,0 +1,18 @@
+[
+  {
+    "feature": "server-list",
+    "type": "image",
+    "src": "img/placeholder.svg",
+    "alt": "Server browser screenshot (placeholder)",
+    "caption": "Server browser with direct connect. Replace with a real screenshot.",
+    "placeholder": true
+  },
+  {
+    "feature": "achievements",
+    "type": "image",
+    "src": "img/placeholder.svg",
+    "alt": "Achievement toast screenshot (placeholder)",
+    "caption": "Achievement unlock toast. Replace with a real screenshot.",
+    "placeholder": true
+  }
+]

@@ -1,0 +1,44 @@
+{
+  "name": "OSS WASM",
+  "tagline": "Self-hostable online services for Unreal Engine web games",
+  "eyebrow": "Unreal Engine 5.9 / Wasm / WebGPU",
+  "heroTitle": "Online services for your web game. On your own server.",
+  "description": "OSS WASM gives Unreal Engine 5.9 games packaged for the web a server list, guest and itch.io login, join tickets, leaderboards, cloud saves, achievements and a built-in relay. One small backend you host yourself, one plugin, Blueprint and C++ friendly.",
+  "githubOrg": "https://github.com/ohmcodes",
+  "footerNote": "Free and open source under the MIT license. Built for UE web games on itch.io and beyond.",
+  "stats": [
+    {
+      "value": "1",
+      "label": "container to host"
+    },
+    {
+      "value": "PC + Web",
+      "label": "cross-play"
+    },
+    {
+      "value": "MIT",
+      "label": "open source"
+    },
+    {
+      "value": "0",
+      "label": "third-party services"
+    }
+  ],
+  "donate": [
+    {
+      "label": "Buy Me a Coffee",
+      "href": "https://buymeacoffee.com/ohmcodes",
+      "icon": "coffee"
+    },
+    {
+      "label": "PayPal",
+      "href": "https://www.paypal.com/donate/?business=8389QZ23QRDPE&no_recurring=0&item_name=Game+Server%2FTools+Community+Donations&currency_code=CAD",
+      "icon": "paypal"
+    },
+    {
+      "label": "Patreon",
+      "href": "https://www.patreon.com/ohmcodes",
+      "icon": "patreon"
+    }
+  ]
+}

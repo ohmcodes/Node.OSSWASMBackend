@@ -49,6 +49,8 @@ export interface Config {
   relayMaxPps: number;
   /** Extra IPv4 networks (CIDR) the relay may reach besides the registered servers. Normally empty. */
   relayAllow: string[];
+  /** Serve the website (landing page, docs, downloads) at /. Default: on in hosted mode, off in self-host mode. */
+  landingEnabled: boolean;
   /** Multi-tenant public backend: developer accounts, per-game keys and quotas. Off = classic self-host. */
   hostedMode: boolean;
   /** Games one approved developer may create (hosted mode). */
@@ -170,6 +172,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     relayMaxPps: int(env.RELAY_MAX_PPS, 1000),
     relayAllow: list(env.RELAY_ALLOW) ?? [],
     hostedMode: hosted,
+    landingEnabled: bool(env.LANDING_ENABLED, hosted),
     devMaxGames: int(env.DEV_MAX_GAMES, 5),
     devSignupPerHour: int(env.DEV_SIGNUP_PER_HOUR, 5),
     quotaMaxServers: int(env.QUOTA_MAX_SERVERS, 10),

@@ -1,0 +1,90 @@
+[
+  {
+    "id": "server-list",
+    "title": "Server list and join tickets",
+    "summary": "Dedicated servers register and send heartbeats; players browse the list and join with a one-time ticket the server verifies. Direct connect by IP is built in too.",
+    "status": "verified",
+    "highlight": true,
+    "tutorial": "package-dedicated-server"
+  },
+  {
+    "id": "guest-login",
+    "title": "Guest login",
+    "summary": "Zero setup identity: one player per browser or device, friendly random names like IronCobra3479, sanitized display names, JWT tokens.",
+    "status": "verified",
+    "highlight": true,
+    "tutorial": "activate-and-use-oss-wasm"
+  },
+  {
+    "id": "itch-login",
+    "title": "itch.io login",
+    "summary": "Optional OAuth (code + PKCE) handled by your backend, no client secret in the game. Players log in with their itch.io account in a browser tab.",
+    "status": "built",
+    "highlight": true,
+    "tutorial": "deploy-backend"
+  },
+  {
+    "id": "relay",
+    "title": "Built-in WebSocket to UDP relay",
+    "summary": "Browsers cannot send UDP. The backend ships a relay (wss to UDP) that only reaches registered servers, with per-IP and rate limits. Cross-play between PC and browser clients works.",
+    "status": "built",
+    "highlight": true,
+    "tutorial": "architecture-and-crossplay"
+  },
+  {
+    "id": "leaderboards",
+    "title": "Leaderboards",
+    "summary": "Best score per player, ranked. Servers can submit scores for players so clients cannot cheat (optional lock-down).",
+    "status": "verified",
+    "highlight": true,
+    "tutorial": "developer-guide"
+  },
+  {
+    "id": "cloud-saves",
+    "title": "Cloud saves",
+    "summary": "Per-player save slots stored in the backend, with a size limit you control. Works from Blueprint with Save/Load Game To Cloud.",
+    "status": "verified",
+    "highlight": false,
+    "tutorial": "developer-guide"
+  },
+  {
+    "id": "achievements",
+    "title": "Achievements",
+    "summary": "Data-driven per game: define them in a data asset, publish them, report stats from the server, get unlock toasts and rarity percentages.",
+    "status": "built",
+    "highlight": true,
+    "tutorial": "achievements"
+  },
+  {
+    "id": "blueprints",
+    "title": "Blueprint nodes and premade menus",
+    "summary": "Async Blueprint nodes for everything plus generated widgets: main menu, server browser and leaderboard. Skin them or build your own on the C++ base classes.",
+    "status": "built",
+    "highlight": false,
+    "tutorial": "build-premade-blueprints"
+  },
+  {
+    "id": "wasm-fetch",
+    "title": "Works in the browser",
+    "summary": "UE 5.9 turns engine HTTP off on Wasm. The plugin ships its own fetch bridge so the same code runs on web and native platforms.",
+    "status": "verified",
+    "highlight": false,
+    "tutorial": "package-wasm-client"
+  },
+  {
+    "id": "selfhost",
+    "title": "Self-hosted, one container",
+    "summary": "Fastify and SQLite in a single Docker image. Runs on Portainer, TrueNAS SCALE or any Docker host, TLS through Nginx Proxy Manager or a Cloudflare Tunnel.",
+    "status": "built",
+    "highlight": false,
+    "tutorial": "deploy-backend"
+  },
+  {
+    "id": "hosted",
+    "title": "Hosted mode and developer portal",
+    "summary": "One public backend can serve many developers. They register in the developer portal, the operator approves the account, then they create games and get per-game keys, with quotas. The API was run end to end against a live hosted backend; the portal page itself is built but not yet tested by hand in every browser.",
+    "status": "built",
+    "highlight": false,
+    "tutorial": "deploy-backend"
+  }
+]

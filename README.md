@@ -51,9 +51,18 @@ npm run dev        # http://localhost:3000, dev defaults: random JWT secret, ser
 | `RATE_LIMIT_PER_MINUTE` | `300` | Per IP. |
 | `LOG_LEVEL` | `info` | |
 | `HOSTED_MODE` | `false` | `true` = public multi-tenant backend (developer accounts, per-game keys, quotas). See [docs/02-hosted-mode.md](docs/02-hosted-mode.md). `SERVER_KEYS` / `DEV_KEYS` are ignored then; player tokens last 1 h. |
+| `LANDING_ENABLED` | `true` in hosted mode, `false` otherwise | Serve the website at the home page `/` (landing, features, downloads, tutorials, changelog, with **Developer login** and **Register as a developer** links to `/portal/`). See [docs/website.md](docs/website.md). |
 | `DEV_MAX_GAMES` / `DEV_SIGNUP_PER_HOUR` | `5` / `5` | Hosted: games per developer; signups per IP per hour. |
 | `QUOTA_MAX_SERVERS` / `QUOTA_MAX_PLAYERS` | `10` / `10000` | Hosted: per-game defaults (the operator can override per game). |
 | `QUOTA_MAX_SAVE_BYTES_TOTAL` / `QUOTA_REQUESTS_PER_MINUTE` | `104857600` / `600` | Hosted: total cloud-save bytes and requests per minute per game. |
+
+## Home page (website)
+
+With `LANDING_ENABLED=true` (the default in hosted mode) the backend serves the project website at `/`: landing page,
+features, downloads, tutorials and changelog, plus **Developer login** and **Register as a developer** buttons that open
+the developer portal at `/portal/`. The dashboard (`/admin/`) is not linked from it. The site lives in `website/`
+(plain HTML built at `npm run build`, no external fonts, scripts or CDNs); how to edit, build, test and sync it:
+**[docs/website.md](docs/website.md)**. With the variable off, nothing of the site is served and `/` behaves as before.
 
 ## API (v1)
 
@@ -115,6 +124,7 @@ Every `/v1` request is about one game: send `X-Game-Id: <game id>` (public, not 
 | POST | `/v1/auth/refresh` | – | `{installId, secret}` → `{token, expiresIn, player}`. Guest and itch logins also return `install:{id, secret}` (secret shown once; a new login rotates it). |
 
 Hosted-only developer API (`/v1/dev/*`: signup, login, games, keys, usage, deletion) and operator API (`/v1/admin/developers`, `/games`, `/audit`): see **[docs/02-hosted-mode.md](docs/02-hosted-mode.md)**. Self-host with several games on one backend: send `X-Game-Id` from the clients of the non-default games (their servers register with `gameId@key`).
+Game manager API (overview, players, servers, clients, audit, ban, key delete), password change and reset codes, developer delete and paged/sorted operator lists: **[docs/02-hosted-mode.md section 8](docs/02-hosted-mode.md)**.
 
 ### Developer portal (`/portal/`, hosted mode)
 A web form for developers on a hosted backend: sign up (operator approves in the dashboard), log in, create games (public Game ID), create/rotate/revoke server, build and dev keys (secret shown once), copy-ready Unreal settings and server launch commands, usage, delete player or game data. Same CSP and design as the dashboard. `GET /v1/dev/info` (public, rate limited) returns `{hosted, name?}`; with `HOSTED_MODE=false` the page only shows a notice. See [docs/02-hosted-mode.md](docs/02-hosted-mode.md) section 5.

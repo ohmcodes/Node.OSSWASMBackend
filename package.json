@@ -10,10 +10,14 @@
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "npm run site:build && tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "test": "vitest run && npm run site:test",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "site:build": "node website/functions/build.js",
+    "site:links": "node website/functions/check-links.js",
+    "site:test": "node --test \"website/test/*.test.js\"",
+    "site:sync": "node website/functions/sync-from-projects.js"
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
@@ -25,6 +29,7 @@
   "devDependencies": {
     "@types/node": "^24.19.2",
     "@types/ws": "^8.18.2",
+    "marked": "^16.4.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"

@@ -17,6 +17,7 @@ import itchRoutes from "./routes/itch.js";
 import leaderboardRoutes from "./routes/leaderboards.js";
 import saveRoutes from "./routes/saves.js";
 import serverRoutes from "./routes/servers.js";
+import siteRoutes from "./routes/site.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -93,6 +94,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   await app.register(leaderboardRoutes);
   await app.register(achievementRoutes);
   await app.register(saveRoutes);
+  if (config.landingEnabled) await app.register(siteRoutes); // registered last: the website never shadows an API route
 
   return app;
 }

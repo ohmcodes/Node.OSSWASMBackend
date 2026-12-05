@@ -34,17 +34,36 @@ export function deletePlayerData(db: Db, gameId: string, playerId: string): bool
   return true;
 }
 
+const GAME_TABLES = ["player_achievements", "player_stats", "achievement_defs", "scores", "saves", "identities", "installs", "servers", "players", "api_keys"];
+
+function deleteGameRows(db: Db, gameId: string): void {
+  for (const table of GAME_TABLES) db.prepare(`DELETE FROM ${table} WHERE game_id = ?`).run(gameId);
+  db.prepare("DELETE FROM games WHERE id = ?").run(gameId);
+}
+
 /** Deletes a game and ALL of its data: players, scores, saves, identities, installs, servers, achievements, keys. */
 export function deleteGameData(db: Db, gameId: string): void {
   db.exec("BEGIN");
   try {
-    for (const table of ["player_achievements", "player_stats", "achievement_defs", "scores", "saves", "identities", "installs", "servers", "players", "api_keys"]) {
-      db.prepare(`DELETE FROM ${table} WHERE game_id = ?`).run(gameId);
-    }
-    db.prepare("DELETE FROM games WHERE id = ?").run(gameId);
+    deleteGameRows(db, gameId);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+/** Deletes a developer, every game they own and all of those games' data, in one transaction. Returns the game ids. */
+export function deleteDeveloperData(db: Db, developerId: string): string[] {
+  const games = (db.prepare("SELECT id FROM games WHERE developer_id = ?").all(developerId) as { id: string }[]).map((g) => g.id);
+  db.exec("BEGIN");
+  try {
+    for (const id of games) deleteGameRows(db, id);
+    db.prepare("DELETE FROM developers WHERE id = ?").run(developerId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return games;
 }

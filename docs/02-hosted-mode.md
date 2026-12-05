@@ -22,6 +22,7 @@ QUOTA_MAX_SERVERS=10
 QUOTA_MAX_PLAYERS=10000
 QUOTA_MAX_SAVE_BYTES_TOTAL=104857600
 QUOTA_REQUESTS_PER_MINUTE=600
+LANDING_ENABLED=true              # website at the home page with the developer login / register links (default in hosted mode)
 ```
 
 What changes in hosted mode:
@@ -274,3 +275,122 @@ Rules the code follows:
 - Pending itch.io logins are in memory and tied to the game that started them.
 - The plugin does not send `X-Game-Id` yet (its `GameId` setting only drives achievements); until it does, hosted mode
   needs a custom client or a patched plugin.
+
+## 8. Developer game manager API
+
+Everything a developer (or, read-only, the operator) can see and manage about one game. All routes need a developer session
+(`Authorization: Bearer <dev token>`, owner of the game only; another developer's game answers `404`) or, under
+`/v1/admin/games/:id/...`, an operator session. No response ever contains a secret, a key hash, a password hash or a device id.
+All responses are `cache-control: no-store`. `:id` is the game id (`g_...`).
+
+### 8.1 Paging and sorting (every list)
+
+Query parameters: `limit` (integer, 1..max, default per list), `offset` (integer 0..1000000), `sort` (a name from that list's
+whitelist, anything else is `400`), `dir` (`asc` or `desc`). Order is stable (ties are broken by id). Lists return
+`{ items | <legacy key>, total, limit, offset, sort, dir }`; `total` counts all matches, not the page. Search text is matched
+literally (`%` and `_` are not wildcards). Invalid values answer `400`.
+
+| Endpoint | limit default / max | sort names (default first) |
+|---|---|---|
+| players | 50 / 200 | `lastSeenAt`, `displayName`, `createdAt`, `saveSlots`, `scores`, `achievements`, `bannedAt` |
+| servers | 100 / 500 | `lastHeartbeat`, `name`, `players`, `maxPlayers`, `map`, `mode`, `region`, `version`, `createdAt`, `status` |
+| clients | 100 / 500 | `since`, `ip`, `bytesUp`, `bytesDown` |
+| audit | 100 / 500 | `at`, `actor`, `action`, `target`, `developer`, `game` |
+
+### 8.2 Read endpoints (developer: `/v1/dev/games/:id/...`, operator: `/v1/admin/games/:id/...`)
+
+**`GET .../overview`**
+```json
+{ "now": 0, "game": {"id":"g_x","name":"","status":"active","createdAt":0},
+  "players": {"total":0,"new24h":0,"seen24h":0,"online5m":0,"banned":0},
+  "servers": {"registered":0,"live":0,"playersOnServers":0},
+  "relay": {"clientsNow":0},
+  "saves": {"bytes":0,"slots":0,"players":0},
+  "achievements": {"defined":0,"unlocked":0},
+  "leaderboards": {"boards":0,"entries":0,"top":[{"board":"sample","entries":0}]},
+  "quotas": {"maxServers":0,"maxPlayers":0,"maxSaveBytesTotal":0,"requestsPerMinute":0},
+  "usage": {"players":0,"servers":0,"saveBytes":0,"requestsThisMinute":0,"requestsToday":0} }
+```
+`new24h`/`seen24h` count players created / last seen in the last 24 h; `online5m` = last seen in the last 5 minutes.
+`top` = up to 10 boards by entry count.
+
+**`GET .../players?search&banned&limit&offset&sort&dir`** (`search`: up to 64 chars, matches display name or player id; `banned=true` lists only banned players)
+```json
+{ "total": 0, "limit": 50, "offset": 0, "sort": "lastSeenAt", "dir": "desc",
+  "items": [ { "id":"uuid","displayName":"","createdAt":0,"lastSeenAt":0,
+    "providers":["itch"],"providerLinked":true,"online":false,
+    "saveSlots":0,"scores":0,"achievementsUnlocked":0,"banned":false,"bannedAt":null } ] }
+```
+`online` is true when the player logged in or refreshed within 5 minutes (relay connections are not tied to players).
+
+**`GET .../servers?limit&offset&sort&dir`**: all registered servers of the game (live and stale until they are purged).
+```json
+{ "total": 0, "limit": 100, "offset": 0, "sort": "lastHeartbeat", "dir": "desc", "now": 0, "serverTtlSeconds": 30,
+  "items": [ { "id":"uuid","name":"","status":"live|stale","state":"open","players":0,"maxPlayers":0,"map":"","mode":"",
+    "version":"","region":"","connectUrl":"","createdAt":0,"lastHeartbeat":0,"heartbeatAgeSeconds":0,
+    "keyId":"uuid|null","keyName":"name of the server key that registered it|null" } ] }
+```
+
+**`GET .../clients?limit&offset&sort&dir`**: browser relay sessions open right now for this game.
+```json
+{ "total": 0, "limit": 100, "offset": 0, "sort": "since", "dir": "desc", "now": 0,
+  "items": [ { "id":"uuid","ip":"","origin":"","target":"host:port","serverName":"name|null","since":0,
+    "datagramsUp":0,"datagramsDown":0,"bytesUp":0,"bytesDown":0 } ] }
+```
+
+**`GET .../audit?action&q&range&limit&offset&sort&dir`**: audit rows of this game. `action` = text contained in the action name
+(`key.`), `q` = text contained in actor / action / target / developer / detail, `range` = `1h`, `24h`, `7d` or `all`.
+```json
+{ "total": 0, "limit": 100, "offset": 0, "sort": "at", "dir": "desc",
+  "items": [ { "id":1,"at":0,"actor":"dev:<id>|admin","action":"key.create","target":"g_x","detail":{},
+    "developerId":"uuid|null","developerEmail":"|null","gameId":"g_x|null" } ] }
+```
+
+**Keys** (developer): `GET /v1/dev/games/:id/keys` as before (`id, kind, name, prefix, createdAt, expiresAt, lastUsedAt, revokedAt`).
+Operator, read-only: `GET /v1/admin/games/:id/keys` returns the same fields plus `state` (`active`, `revoked`, `expired`).
+
+### 8.3 Actions (developer only)
+
+- `POST /v1/dev/games/:id/servers/:serverId/remove` (no body) removes a stale or rogue server from the list and closes relay
+  sessions pointing at it. `200 {ok, relayClosed}`; unknown server or another game's server: `404`. Audit `server.remove`.
+- `POST /v1/dev/games/:id/players/:playerId/ban` body optional `{ "reason": "up to 200 chars" }` -> `200 {ok, playerId, banned:true, bannedAt}`.
+  A banned player gets `403 player_revoked` on guest and itch login, `401` on `/v1/auth/refresh`, and the access token they hold stops
+  working at once (`401`). Their data stays. Banning twice is harmless. Audit `player.ban`.
+- `POST /v1/dev/games/:id/players/:playerId/unban` (same body) lifts it. Audit `player.unban`.
+- `DELETE /v1/dev/games/:id/keys/:keyId?permanent=true` deletes the key row for good (any kind, active or revoked) ->
+  `200 {ok, deleted:true, serversRemoved}`. Without `permanent` the key is only revoked (soft, as before). Servers that
+  registered with a deleted server key stop (heartbeats are refused) and their registrations are removed. **If you delete the
+  last active build key, the build-key requirement of the game disappears** and clients without `X-Build-Key` work again.
+  Audit `key.delete` (kind, name, prefix; never the secret).
+
+### 8.4 Developer account: password
+
+- `POST /v1/dev/password` `{currentPassword, newPassword}` (new: 10..200 chars; limit 10 per 15 min). Wrong current password:
+  `403 wrong_password`. Success: `200 {ok, token, expiresIn}`; every other session of this developer ends (`401`), use the
+  returned token. Audit `developer.password_change`.
+- Reset (no email system): the operator creates a code in the dashboard (Developers, key icon) or with
+  `POST /v1/admin/developers/:id/reset-password` -> `{id, email, code:"ABCD-EFGH-JKLM-NPQR", expiresAt}`. Shown once, valid 1 hour,
+  single use, only its SHA-256 is stored, a new code replaces the old one. The operator sends it over a trusted channel.
+- `POST /v1/dev/password-reset` `{email, code, newPassword}` (limit 5 per 15 min per IP). Every failure (unknown email, wrong, used or
+  expired code) answers the same `400 invalid_reset`. Five wrong guesses delete the code. Success: `200 {ok}`, the code is gone and
+  all sessions end. Audit `developer.password_reset`.
+
+### 8.5 Operator additions
+
+- `DELETE /v1/admin/developers/:id` body `{confirm:"<developer email>"}` permanently deletes the developer, all their games and
+  every game's players, scores, saves, achievements, installs, keys and servers; relay sessions of those games are closed.
+  `200 {ok, games, relayClosed}`. Wrong confirm `400`. The audit entry (with the email) stays and can still be found by developer.
+- `GET /v1/admin/developers?status&search&limit&offset&sort&dir` (default 100 / max 500; sort `created`, `email`, `status`,
+  `decided`, `games`, `servers`, `players`): `{developers:[{id,email,status,createdAt,decidedAt,note,games,servers,players,clients,resetCodeActive}], total, limit, offset, sort, dir}`.
+- `GET /v1/admin/games?developerId&status&search&limit&offset&sort&dir` (sort `created`, `id`, `name`, `developer`, `status`,
+  `players`, `servers`, `saveBytes`): the old `{defaults, games}` plus `total, limit, offset, sort, dir`.
+- `GET /v1/admin/overview?gameId=` or `?developerId=` (hosted): servers carry `gameName`, `developerId`, `developerEmail`; relay
+  sessions carry `gameId`, `gameName`, `developerEmail`; `relay.shown` = sessions matching the filter.
+- `GET /v1/admin/players?gameId&developerId&search&limit&offset&sort&dir` (default 25 / max 200; sort `lastSeen`, `name`, `game`,
+  `developer`, `createdAt`): `{items:[{id,name,gameId,gameName,developerId,developerEmail,createdAt,lastSeen,banned}], total,...}`.
+- `GET /v1/admin/audit?developerId&developer&gameId&action&q&range&since&limit&offset&sort&dir`: `{entries, total, limit, offset, sort, dir}`;
+  each entry has `developerId`, `developerEmail`, `gameId`. `developer` = text in the stored email (finds deleted developers).
+  Developer and game are stored in the row when it is written; old rows are filled in best effort on upgrade.
+
+Database: new columns `players.banned_at`, `developers.reset_hash/reset_expires/reset_attempts/token_version`,
+`audit_log.developer_id/developer_email/game_id` (added automatically on start).
