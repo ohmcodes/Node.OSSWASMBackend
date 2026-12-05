@@ -96,6 +96,29 @@ A leaked `JWT_SECRET` lets anyone mint tokens for every game: keep it out of the
 
 ## 5. What a developer does
 
+### 5.0 The developer portal (a form instead of the API)
+
+Open `<your backend>/portal/` in a browser. It does everything below without curl:
+
+1. **Sign up** (email, password of 10+ characters, optional name). The page then says "Waiting for approval". Logging in
+   before the operator approves is refused (`pending_approval`); rejected and suspended accounts get their own message.
+2. **Log in**, then **My games > Create game**. Each game card shows the public **Game ID** (copy button) and its usage
+   against the quotas.
+3. Open a game: create **server / build / dev keys**, rotate (choose how long the old key keeps working) or revoke them.
+   A new key is shown **once** in a dialog that cannot be closed until you tick "I saved it"; the page does not keep it.
+4. The same page shows ready-to-copy values filled with the real Game ID and this backend's URL: the Unreal Project
+   Settings (Backend Url, Game Id, Build Key), a PowerShell block that starts the dedicated server, the web relay value
+   `-WebRelay=<host>:443/g/<Game ID>` and the achievements publish command. Secrets are always placeholders
+   (`<paste server key>`), the page never inserts one.
+5. **Data**: delete one player's data by player id, or delete the game (type its Game ID to confirm).
+
+The session token is kept in memory and `sessionStorage` only (12 h). The portal has the same strict CSP as the dashboard
+(no inline script/style, no external resources). On a self-hosted backend (`HOSTED_MODE=false`) it only shows a notice;
+it asks the public endpoint `GET /v1/dev/info` (`{"hosted":true,"name":"<host>"}` or `{"hosted":false}`, rate limited,
+no secrets). Operators approve signups in the dashboard (`/admin/`, Developers tab), see section 2.
+
+The raw API below does the same and stays available for scripts.
+
 Replace `$API` with your backend URL. Examples are shown for **curl.exe on Windows PowerShell** (a here-string avoids
 quoting problems) and for **bash**. In PowerShell 5 do not write `curl`, that is an alias for `Invoke-WebRequest`.
 

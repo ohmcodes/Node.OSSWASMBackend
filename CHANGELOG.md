@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **Developer portal** at `/portal/` (hosted mode): sign up with a "waiting for approval" state, log in (pending / rejected / suspended messages), games with the public Game ID and usage vs quotas, key create / rotate (overlap choice) / revoke with a show-once secret dialog, copy-ready Unreal settings, dedicated server PowerShell block and web relay value (secrets stay placeholders), delete player data, delete game (type the Game ID). Static files in `public/portal/`, strict CSP, no-store, dark/light and 5 accents. New public `GET /v1/dev/info` (`{hosted, name?}`, rate limited, both modes); self-host shows a notice. `src/routes/portal.ts`; `MIME`, `SECURITY_HEADERS`, `PUBLIC_DIR` exported from `admin.ts`. Tests in `test/portal.test.ts`.
 - **Dashboard Developers tab** (hosted mode only): developers (status filter, pending count badge, approve / reject / suspend with a note), games (usage and quotas, edit quotas, suspend / activate, copy id, filter Overview/Servers/Clients by game) and audit log. `GET /v1/admin/games` also returns the default `quotas`. Self-host dashboard unchanged.
 - **Hosted mode (ROADMAP H1)**: `HOSTED_MODE=true` turns the backend into a public multi-tenant service.
   - Developer accounts (scrypt password hashes) that the operator approves, rejects or suspends; `pending` developers get no token.

@@ -18,9 +18,9 @@ import { registerHostedAdmin } from "./admin-hosted.js";
  * With no ADMIN_KEY the API answers 503 and the page shows how to turn it on. The page uses no external scripts, fonts or styles, so a strict CSP is possible.
  */
 
-const PUBLIC_DIR = resolve(fileURLToPath(new URL("../../public/", import.meta.url)));
+export const PUBLIC_DIR = resolve(fileURLToPath(new URL("../../public/", import.meta.url)));
 
-const MIME: Record<string, string> = {
+export const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -30,7 +30,7 @@ const MIME: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
 };
 
-const SECURITY_HEADERS = {
+export const SECURITY_HEADERS = {
   "content-security-policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

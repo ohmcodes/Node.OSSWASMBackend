@@ -116,6 +116,9 @@ Every `/v1` request is about one game: send `X-Game-Id: <game id>` (public, not 
 
 Hosted-only developer API (`/v1/dev/*`: signup, login, games, keys, usage, deletion) and operator API (`/v1/admin/developers`, `/games`, `/audit`): see **[docs/02-hosted-mode.md](docs/02-hosted-mode.md)**. Self-host with several games on one backend: send `X-Game-Id` from the clients of the non-default games (their servers register with `gameId@key`).
 
+### Developer portal (`/portal/`, hosted mode)
+A web form for developers on a hosted backend: sign up (operator approves in the dashboard), log in, create games (public Game ID), create/rotate/revoke server, build and dev keys (secret shown once), copy-ready Unreal settings and server launch commands, usage, delete player or game data. Same CSP and design as the dashboard. `GET /v1/dev/info` (public, rate limited) returns `{hosted, name?}`; with `HOSTED_MODE=false` the page only shows a notice. See [docs/02-hosted-mode.md](docs/02-hosted-mode.md) section 5.
+
 ### Other
 `GET /health` → `{ok, version}`
 

@@ -11,6 +11,7 @@ import achievementRoutes from "./routes/achievements.js";
 import authRoutes from "./routes/auth.js";
 import developerRoutes from "./routes/developers.js";
 import adminRoutes from "./routes/admin.js";
+import portalRoutes from "./routes/portal.js";
 import relayPlugin, { createRelayState } from "./relay.js";
 import itchRoutes from "./routes/itch.js";
 import leaderboardRoutes from "./routes/leaderboards.js";
@@ -88,6 +89,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   await app.register(itchRoutes);
   await app.register(serverRoutes);
   await app.register(adminRoutes);
+  await app.register(portalRoutes);
   await app.register(leaderboardRoutes);
   await app.register(achievementRoutes);
   await app.register(saveRoutes);
