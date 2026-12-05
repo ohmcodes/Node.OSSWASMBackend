@@ -1,10 +1,11 @@
 import { esc, renderMarkdown } from '../libs/html.js';
 import { layout } from '../libs/layout.js';
 import { readFileSync } from 'node:fs';
+import { at } from '../libs/paths.js';
 
 export function changelog(ctx) {
   const { changelogs } = ctx.content;
-  const site = readFileSync('CHANGELOG.md', 'utf8');
+  const site = readFileSync(at('CHANGELOG.md'), 'utf8');
   const sections = [
     `<section class="cl" id="website"><h2>Website</h2><div class="prose">${renderMarkdown(site)}</div></section>`,
     ...changelogs.map(
