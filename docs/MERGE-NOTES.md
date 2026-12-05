@@ -26,3 +26,10 @@ Nothing in the old folder was modified or deleted.
 3. Redeploy the backend image. Hosted mode shows the site at `https://ossb.ohmcodes.com/` automatically; set `LANDING_ENABLED=false` to hide it.
    Optionally add build arg `SITE_URL=https://ossb.ohmcodes.com` for canonical links and the sitemap.
 4. Rebuild is needed on every content change (the site is built into the image).
+
+## Checked before deleting the old repo (2026-12-04)
+- The merge is a **copy**, not a link: no submodule, nothing references `Node.OSSWasmWebsite` any more.
+- The copy includes the old repo's last commit (`35edfdf`, donate icon links; the donate lines in `libs/layout.js` are identical).
+- Files that differ from the old repo are the intended edits listed above (paths, landing links, hashed assets, tests, docs).
+- Only the old repo's **git history** (commits) is not carried over. GitHub Pages was not live (`ohmcodes.github.io/Node.OSSWasmWebsite` returned 404).
+- Archiving keeps that history; deleting is safe for the content.
