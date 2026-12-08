@@ -33,8 +33,38 @@ services:
       QUOTA_MAX_PLAYERS: ${QUOTA_MAX_PLAYERS:-10000}
       QUOTA_MAX_SAVE_BYTES_TOTAL: ${QUOTA_MAX_SAVE_BYTES_TOTAL:-104857600}
       QUOTA_REQUESTS_PER_MINUTE: ${QUOTA_REQUESTS_PER_MINUTE:-600}
+      # Managed servers (docs/03-managed-servers.md). Empty RUNNER_KEY = off.
+      RUNNER_KEY: ${RUNNER_KEY:-}
+      ROOM_MAX_TOTAL: ${ROOM_MAX_TOTAL:-10}
+      ROOM_IDLE_SECONDS: ${ROOM_IDLE_SECONDS:-120}
+      ROOM_JOIN_TIMEOUT_SECONDS: ${ROOM_JOIN_TIMEOUT_SECONDS:-180}
+      ROOM_START_TIMEOUT_SECONDS: ${ROOM_START_TIMEOUT_SECONDS:-180}
+      MAX_BUILD_BYTES: ${MAX_BUILD_BYTES:-}
     volumes:
       - osswasm-data:/data
 
+  # Runs the dedicated servers of managed games. Start it with: docker compose --profile runner up -d --build
+  # Game traffic stays inside the Docker network (web players come through the backend's relay): no ports to open.
+  osswasm-runner:
+    profiles: ["runner"]
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+    image: osswasm-runner:local
+    container_name: osswasm-runner
+    restart: unless-stopped
+    depends_on:
+      - osswasm-backend
+    environment:
+      RUNNER_KEY: ${RUNNER_KEY:-}
+      RUNNER_BACKEND_URL: http://osswasm-backend:3020
+      RUNNER_CAPACITY: ${RUNNER_CAPACITY:-10}
+      # Only for a build you copy into the volume yourself (self-hosted); uploads from the portal need neither.
+      RUNNER_LOCAL_BUILD: ${RUNNER_LOCAL_BUILD:-}
+      RUNNER_LOCAL_GAMES: ${RUNNER_LOCAL_GAMES:-default}
+    volumes:
+      - osswasm-runner:/runner
+
 volumes:
   osswasm-data:
+  osswasm-runner:

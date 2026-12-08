@@ -8,6 +8,7 @@ import { now } from "../db.js";
 import { GAME_ID_PATTERN } from "../game.js";
 import { type PageQuery, type PageSpec, likePattern, pagingProps, resolvePage } from "../paging.js";
 import { effectiveQuotas, QUOTA_KEYS } from "../quotas.js";
+import { closeRoom, removeGameBuildFiles } from "../rooms.js";
 import { type GameRef, registerGameManager } from "./game-manager.js";
 
 /**
@@ -174,6 +175,7 @@ export function registerHostedAdmin(app: FastifyInstance, { requireAdmin, apiCon
       // Written first, with the email in the detail: the row keeps developer_id and developer_email after the delete.
       audit(db, "admin", "developer.delete", row.id, { email: row.email, games: gameIds.length, gameIds });
       deleteDeveloperData(db, row.id);
+      for (const id of gameIds) removeGameBuildFiles(config, id);
       let relayClosed = 0;
       for (const id of gameIds) {
         app.requestCounter.forget(id);
@@ -234,11 +236,11 @@ export function registerHostedAdmin(app: FastifyInstance, { requireAdmin, apiCon
       const total = (db.prepare(`SELECT COUNT(*) AS n FROM games g LEFT JOIN developers d ON d.id = g.developer_id${clause}`).get(...p) as { n: number }).n;
       const rows = db
         .prepare(
-          `SELECT g.id, g.name, g.status, g.quotas, g.created_at, g.developer_id, d.email AS developer_email, d.status AS developer_status
+          `SELECT g.id, g.name, g.status, g.quotas, g.created_at, g.developer_id, g.server_mode, g.managed_allowed, d.email AS developer_email, d.status AS developer_status
            FROM games g LEFT JOIN developers d ON d.id = g.developer_id${clause}${page.orderSql}`,
         )
         .all(...p, ...page.params) as unknown as {
-          id: string; name: string; status: string; quotas: string; created_at: number; developer_id: string | null; developer_email: string | null; developer_status: string | null;
+          id: string; name: string; status: string; quotas: string; created_at: number; developer_id: string | null; developer_email: string | null; developer_status: string | null; server_mode: string; managed_allowed: number;
         }[];
       return {
         total, limit: page.limit, offset: page.offset, sort: page.sort, dir: page.dir,
@@ -247,6 +249,8 @@ export function registerHostedAdmin(app: FastifyInstance, { requireAdmin, apiCon
           id: g.id, name: g.name, status: g.status, createdAt: g.created_at,
           developer: g.developer_id ? { id: g.developer_id, email: g.developer_email, status: g.developer_status } : null,
           quotas: effectiveQuotas(config, g.quotas),
+          serverMode: g.server_mode,
+          managedAllowed: g.managed_allowed === 1,
           usage: {
             players: countPlayers(db, g.id),
             servers: (db.prepare("SELECT COUNT(*) AS n FROM servers WHERE game_id = ?").get(g.id) as { n: number }).n,
@@ -274,6 +278,34 @@ export function registerHostedAdmin(app: FastifyInstance, { requireAdmin, apiCon
     );
   setGame("suspend", "suspended");
   setGame("activate", "active");
+
+  /**
+   * Allows (or stops) managed servers for one game. Allowing it lets that developer upload a program this host will run:
+   * only for developers you trust. Stopping it also closes the game's rooms.
+   */
+  app.put<{ Params: { id: string }; Body: { managedAllowed: boolean } }>(
+    "/v1/admin/games/:id/hosting",
+    {
+      ...opts,
+      schema: {
+        params: gameParams,
+        body: { type: "object", required: ["managedAllowed"], additionalProperties: false, properties: { managedAllowed: { type: "boolean" } } },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      const allowed = request.body.managedAllowed;
+      const res = db
+        .prepare("UPDATE games SET managed_allowed = ?, server_mode = CASE WHEN ? = 1 THEN server_mode ELSE 'own' END WHERE id = ?")
+        .run(allowed ? 1 : 0, allowed ? 1 : 0, request.params.id);
+      if (Number(res.changes) === 0) return reply.code(404).send({ error: "not_found" });
+      if (!allowed) {
+        for (const room of db.prepare("SELECT id FROM rooms WHERE game_id = ?").all(request.params.id) as { id: string }[]) closeRoom(db, room.id);
+      }
+      audit(db, "admin", "game.managed_servers", request.params.id, { allowed });
+      return { id: request.params.id, managedAllowed: allowed };
+    },
+  );
 
   const quotaProps = Object.fromEntries(QUOTA_KEYS.map((k) => [k, { type: ["integer", "null"], minimum: 0 }]));
   app.patch<{ Params: { id: string }; Body: Record<string, number | null> }>(

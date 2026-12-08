@@ -152,6 +152,34 @@ CREATE TABLE IF NOT EXISTS installs (
   revoked_at    INTEGER
 );
 
+-- Managed servers: one row per player-created game ("room"); the runner starts a dedicated server for it.
+CREATE TABLE IF NOT EXISTS rooms (
+  id              TEXT PRIMARY KEY,
+  game_id         TEXT NOT NULL,
+  code            TEXT NOT NULL,
+  created_by      TEXT NOT NULL,
+  public          INTEGER NOT NULL DEFAULT 0,
+  max_players     INTEGER,
+  status          TEXT NOT NULL DEFAULT 'starting',
+  runner_id       TEXT,
+  key_hash        TEXT,
+  server_id       TEXT,
+  ever_joined     INTEGER NOT NULL DEFAULT 0,
+  error           TEXT NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL,
+  last_active_at  INTEGER NOT NULL
+);
+
+-- Uploaded dedicated server builds (.tar.gz on disk under BUILDS_DIR).
+CREATE TABLE IF NOT EXISTS server_builds (
+  id          TEXT PRIMARY KEY,
+  game_id     TEXT NOT NULL,
+  platform    TEXT NOT NULL,
+  size        INTEGER NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'uploading',
+  created_at  INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   at      INTEGER NOT NULL,
@@ -176,6 +204,9 @@ CREATE INDEX IF NOT EXISTS api_keys_game ON api_keys(game_id);
 CREATE INDEX IF NOT EXISTS games_developer ON games(developer_id);
 CREATE UNIQUE INDEX IF NOT EXISTS installs_player ON installs(game_id, player_id);
 CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS servers_code ON servers(game_id, invite_code);
+CREATE INDEX IF NOT EXISTS rooms_code ON rooms(game_id, code);
+CREATE INDEX IF NOT EXISTS builds_game ON server_builds(game_id, platform);
 CREATE INDEX IF NOT EXISTS audit_developer ON audit_log(developer_id);
 CREATE INDEX IF NOT EXISTS audit_game ON audit_log(game_id);
 `;
@@ -194,6 +225,16 @@ function migrate(db: Db): void {
 
 /** Columns added after the first release. Safe to run on every start. */
 function migrateColumns(db: Db): void {
+  const added = [
+    ["servers", "invite_code", "TEXT"],
+    ["servers", "private", "INTEGER NOT NULL DEFAULT 0"],
+    ["servers", "room_id", "TEXT"],
+    ["games", "server_mode", "TEXT NOT NULL DEFAULT 'own'"],
+    ["games", "managed_allowed", "INTEGER NOT NULL DEFAULT 0"],
+  ] as const;
+  for (const [table, column, type] of added) {
+    if (!hasColumn(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
   if (!hasColumn(db, "players", "banned_at")) db.exec("ALTER TABLE players ADD COLUMN banned_at INTEGER");
   const developerColumns = [
     ["reset_hash", "TEXT"],

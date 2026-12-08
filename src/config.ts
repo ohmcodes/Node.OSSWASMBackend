@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
 
 export interface Config {
   host: string;
@@ -62,6 +63,19 @@ export interface Config {
   quotaMaxPlayers: number;
   quotaMaxSaveBytesTotal: number;
   quotaRequestsPerMinute: number;
+  /** Key the server runner sends (x-runner-key). Empty = managed servers ("Create game") are off. */
+  runnerKey: string;
+  /** Managed servers: rooms running at once, across all games. */
+  roomMaxTotal: number;
+  /** Close a room this long after its last player left. */
+  roomIdleSeconds: number;
+  /** Close a room nobody ever joined after this long. */
+  roomJoinTimeoutSeconds: number;
+  /** Give up on a server that has not registered after this long. */
+  roomStartTimeoutSeconds: number;
+  /** Where uploaded server builds are stored. */
+  buildsDir: string;
+  maxBuildBytes: number;
 }
 
 export const DEFAULT_GAME_ID = "default";
@@ -142,14 +156,29 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     );
   }
 
+  let runnerKey = (env.RUNNER_KEY ?? "").trim();
+  if (!runnerKey && !production) {
+    runnerKey = "dev-runner-key";
+    warnings.push('RUNNER_KEY not set: a server runner can connect with "dev-runner-key".');
+  }
+
+  const databasePath = env.DATABASE_PATH ?? "./data/osswasm.db";
+
   const config: Config = {
+    runnerKey,
+    roomMaxTotal: int(env.ROOM_MAX_TOTAL, 10),
+    roomIdleSeconds: int(env.ROOM_IDLE_SECONDS, 120),
+    roomJoinTimeoutSeconds: int(env.ROOM_JOIN_TIMEOUT_SECONDS, 180),
+    roomStartTimeoutSeconds: int(env.ROOM_START_TIMEOUT_SECONDS, 180),
+    buildsDir: env.BUILDS_DIR || join(databasePath === ":memory:" ? "./data" : dirname(databasePath), "builds"),
+    maxBuildBytes: int(env.MAX_BUILD_BYTES, 2 * 1024 * 1024 * 1024),
     adminKey,
     adminReset2fa: bool(env.ADMIN_RESET_2FA, false),
     devKeys,
     host: env.HOST ?? "0.0.0.0",
     port: int(env.PORT, 3000),
     production,
-    databasePath: env.DATABASE_PATH ?? "./data/osswasm.db",
+    databasePath,
     jwtSecret,
     playerTokenTtl: int(env.PLAYER_TOKEN_TTL_SECONDS, hosted ? 3600 : 60 * 60 * 24 * 30),
     serverKeys,

@@ -12,6 +12,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "npm run site:build && tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "runner": "tsx src/runner/index.ts",
+    "runner:start": "node dist/runner/index.js",
     "test": "vitest run && npm run site:test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "site:build": "node website/functions/build.js",

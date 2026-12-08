@@ -82,13 +82,25 @@ Auth headers: players send `Authorization: Bearer <token>`; dedicated servers se
 ### Server list
 | Method | Path | Auth | Body → Response |
 |---|---|---|---|
-| POST | `/v1/servers/register` | `x-server-key` | `{name, version, connectUrl (UDP host:port such as 203.0.113.5:7777, or a ws:// / wss:// URL), maxPlayers, region?, map?, mode?, players?, state?, metadata?}` → `{serverId, serverToken, heartbeatIntervalSeconds, ttlSeconds}` |
+| POST | `/v1/servers/register` | `x-server-key` | `{name, version, connectUrl (UDP host:port such as 203.0.113.5:7777, or a ws:// / wss:// URL), maxPlayers, region?, map?, mode?, players?, state?, metadata?}` → `{serverId, serverToken, heartbeatIntervalSeconds, ttlSeconds, inviteCode}`. Also takes `private?` and `inviteCode?` (preferred code) |
 | POST | `/v1/servers/:id/heartbeat` | `x-server-token` | `{players?, state?, map?, mode?, name?, region?, maxPlayers?, metadata?}` → `{ok}` |
 | DELETE | `/v1/servers/:id` | `x-server-token` | → 204 |
 | POST | `/v1/servers/:id/verify-ticket` | `x-server-token` | `{ticket}` → `{valid, playerId, displayName}` or `{valid:false, reason}` |
 | GET | `/v1/servers?version=&region=&includeFull=` | – | → `{servers:[{id, name, region, map, mode, version, connectUrl, players, maxPlayers, state, metadata, lastHeartbeat}]}` |
 | GET | `/v1/servers/:id` | – | → one server |
-| POST | `/v1/servers/:id/join` | player | → `{connectUrl, ticket, expiresIn}`; 409 if full |
+| POST | `/v1/servers/:id/join` | player | → `{serverId, connectUrl, ticket, expiresIn, inviteCode}`; 409 if full; private servers: 404 |
+
+### Invite codes and managed rooms ([docs/03-managed-servers.md](docs/03-managed-servers.md))
+| Method | Path | Auth | Body → Response |
+|---|---|---|---|
+| POST | `/v1/join-code` | player | `{code}` → same as join; 202 `{roomId, code, status:"starting"}` while the server starts; 404 `bad_code`; 409 full or failed |
+| POST | `/v1/rooms` | player | `{public?, maxPlayers?}` → `{roomId, code, status, serverId, error}`; one per player |
+| GET / DELETE | `/v1/rooms/:id` | player (creator) | status / close the room |
+| POST | `/v1/runner/sync` | `x-runner-key` | `{runnerId, platform, capacity, localGames?, instances?}` → `{intervalSeconds, keep, start}` |
+| GET | `/v1/runner/builds/:id` | `x-runner-key` | the uploaded `.tar.gz` |
+| GET / PUT | `/v1/dev/games/:id/hosting` | developer | server mode, builds, running rooms / `{serverMode: "own" \| "managed"}` |
+| POST | `/v1/dev/games/:id/builds` | developer | `{platform, size}` → `{buildId, chunkBytes}`, then `PUT .../builds/:buildId/data?offset=` and `POST .../complete` |
+| PUT | `/v1/admin/games/:id/hosting` | operator | `{managedAllowed}` |
 
 `state` is one of `open`, `in_progress`, `full`, `closed`.
 

@@ -13,6 +13,7 @@ import { splitKey } from "../config.js";
 import { countServers } from "../data.js";
 import { now } from "../db.js";
 import { quotasFor, sameGame } from "../game.js";
+import { closeRoom, issueJoinTicket, newInviteCode, type RoomRow, roomHeartbeat } from "../rooms.js";
 import { lookupKey, serverKeyOk, touchKey } from "../secrets.js";
 
 interface ServerRow {
@@ -32,6 +33,9 @@ interface ServerRow {
   last_heartbeat: number;
   game_id: string;
   key_id: string | null;
+  invite_code: string | null;
+  private: number;
+  room_id: string | null;
 }
 
 export function toPublicServer(row: ServerRow) {
@@ -83,9 +87,13 @@ interface RegisterBody {
   players?: number;
   state?: (typeof STATES)[number];
   metadata?: Record<string, unknown>;
+  /** Hidden from the list; joinable only with the invite code. */
+  private?: boolean;
+  /** Code to keep when registering again; ignored when invalid or taken. */
+  inviteCode?: string;
 }
 
-type HeartbeatBody = Partial<Omit<RegisterBody, "version" | "connectUrl">>;
+type HeartbeatBody = Partial<Omit<RegisterBody, "version" | "connectUrl" | "private" | "inviteCode">>;
 
 const idParams = {
   type: "object",
@@ -99,8 +107,9 @@ export default async function serverRoutes(app: FastifyInstance) {
   const getServer = db.prepare("SELECT * FROM servers WHERE id = ?");
   const insertServer = db.prepare(`
     INSERT INTO servers (id, token_hash, name, region, map, mode, version, connect_url,
-                         max_players, players, state, metadata, created_at, last_heartbeat, game_id, key_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+                         max_players, players, state, metadata, created_at, last_heartbeat, game_id, key_id,
+                         invite_code, private, room_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const deleteServer = db.prepare("DELETE FROM servers WHERE id = ?");
   const deleteExpired = db.prepare("DELETE FROM servers WHERE last_heartbeat < ?");
   const deleteUsedTickets = db.prepare("DELETE FROM used_tickets WHERE expires_at < ?");
@@ -146,7 +155,7 @@ export default async function serverRoutes(app: FastifyInstance) {
           type: "object",
           required: ["name", "version", "connectUrl", "maxPlayers"],
           additionalProperties: false,
-          properties: serverFields,
+          properties: { ...serverFields, private: { type: "boolean" }, inviteCode: { type: "string", maxLength: 16 } },
         },
       },
     },
@@ -154,7 +163,18 @@ export default async function serverRoutes(app: FastifyInstance) {
       const key = serverKeyHeader(request);
       let gameId: string;
       let keyId: string | null = null;
-      if (config.hostedMode) {
+      // A managed server registers with the one-room key the runner was given.
+      const room = key
+        ? (db.prepare("SELECT * FROM rooms WHERE key_hash = ? AND status != 'failed'").get(sha256(key)) as unknown as RoomRow | undefined)
+        : undefined;
+      if (room) {
+        if (config.hostedMode && room.game_id !== request.gameId) {
+          return reply.code(403).send({ error: "wrong_game", message: "This server key belongs to another game." });
+        }
+        gameId = room.game_id;
+        // Registering again (after a blip) replaces the old entry.
+        db.prepare("DELETE FROM servers WHERE room_id = ?").run(room.id);
+      } else if (config.hostedMode) {
         // Hosted: only database keys of kind "server" work, and only for the game they were created for.
         const row = lookupKey(db, key, "server");
         if (!row) return reply.code(401).send({ error: "unauthorized", message: "Missing or wrong x-server-key." });
@@ -172,7 +192,7 @@ export default async function serverRoutes(app: FastifyInstance) {
         }
         gameId = splitKey(entry).gameId;
       }
-      const quotas = quotasFor(app, gameId);
+      const quotas = room ? undefined : quotasFor(app, gameId); // rooms are limited when they are created
       if (quotas) sweep();
       if (quotas && countServers(db, gameId) >= quotas.maxServers) {
         return reply.code(429).send({ error: "quota_exceeded", message: "This game has reached its server limit." });
@@ -181,17 +201,23 @@ export default async function serverRoutes(app: FastifyInstance) {
       const id = randomUUID();
       const token = randomToken();
       const t = now();
+      const inviteCode = room ? room.code : newInviteCode(db, gameId, b.inviteCode);
+      const isPrivate = room ? !room.public : b.private === true;
       insertServer.run(
         id, sha256(token), b.name, b.region ?? "default", b.map ?? "", b.mode ?? "", b.version,
-        b.connectUrl, b.maxPlayers, b.players ?? 0, b.state ?? "open", metadataJson(b.metadata), t, t,
-        gameId, keyId,
+        b.connectUrl, room?.max_players ?? b.maxPlayers, b.players ?? 0, b.state ?? "open", metadataJson(b.metadata), t, t,
+        gameId, keyId, inviteCode, isPrivate ? 1 : 0, room?.id ?? null,
       );
+      if (room) {
+        db.prepare("UPDATE rooms SET status = 'ready', server_id = ?, last_active_at = ? WHERE id = ?").run(id, t, room.id);
+      }
       request.log.info({ serverId: id, name: b.name, connectUrl: b.connectUrl }, "server registered");
       return reply.code(201).send({
         serverId: id,
         serverToken: token,
         heartbeatIntervalSeconds: Math.max(1, Math.floor(config.serverTtl / 3)),
         ttlSeconds: config.serverTtl,
+        inviteCode,
       });
     },
   );
@@ -229,6 +255,7 @@ export default async function serverRoutes(app: FastifyInstance) {
         b.maxPlayers ?? row.max_players, b.players ?? row.players, b.state ?? row.state,
         b.metadata ? metadataJson(b.metadata) : row.metadata, now(), row.id,
       );
+      if (row.room_id) roomHeartbeat(db, row.room_id, b.players ?? row.players);
       return { ok: true };
     },
   );
@@ -237,7 +264,9 @@ export default async function serverRoutes(app: FastifyInstance) {
     "/v1/servers/:id",
     { preHandler: requireServer, schema: { params: idParams } },
     async (request, reply) => {
+      const row = getServer.get(request.params.id) as unknown as ServerRow;
       deleteServer.run(request.params.id);
+      if (row.room_id) closeRoom(db, row.room_id); // a managed server that shuts down ends its room
       request.log.info({ serverId: request.params.id }, "server unregistered");
       return reply.code(204).send();
     },
@@ -295,7 +324,7 @@ export default async function serverRoutes(app: FastifyInstance) {
     async (request) => {
       sweep();
       const { version, region, includeFull } = request.query;
-      const where = ["state != 'closed'", "game_id = ?"];
+      const where = ["state != 'closed'", "game_id = ?", "private = 0"];
       const params: string[] = [request.gameId];
       if (version) { where.push("version = ?"); params.push(version); }
       if (region) { where.push("region = ?"); params.push(region); }
@@ -309,7 +338,7 @@ export default async function serverRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string } }>("/v1/servers/:id", { schema: { params: idParams } }, async (request, reply) => {
     const row = getServer.get(request.params.id) as ServerRow | undefined;
-    if (!row || row.game_id !== request.gameId || !isAlive(row)) return reply.code(404).send({ error: "not_found" });
+    if (!row || row.private || row.game_id !== request.gameId || !isAlive(row)) return reply.code(404).send({ error: "not_found" });
     return toPublicServer(row);
   });
 
@@ -319,13 +348,10 @@ export default async function serverRoutes(app: FastifyInstance) {
     { preHandler: requirePlayer, schema: { params: idParams } },
     async (request, reply) => {
       const row = getServer.get(request.params.id) as ServerRow | undefined;
-      if (!row || row.game_id !== request.gameId || !isAlive(row) || row.state === "closed") return reply.code(404).send({ error: "not_found" });
+      // Private servers are joined with their code (/v1/join-code), never by id.
+      if (!row || row.private || row.game_id !== request.gameId || !isAlive(row) || row.state === "closed") return reply.code(404).send({ error: "not_found" });
       if (row.players >= row.max_players || row.state === "full") return reply.code(409).send({ error: "server_full" });
-      const ticket = app.jwt.sign(
-        { typ: "join", sub: request.user.sub, name: request.user.name, sid: row.id, jti: randomUUID(), gid: request.gameId },
-        { expiresIn: config.joinTicketTtl },
-      );
-      return { connectUrl: row.connect_url, ticket, expiresIn: config.joinTicketTtl };
+      return issueJoinTicket(app, request, row);
     },
   );
 }

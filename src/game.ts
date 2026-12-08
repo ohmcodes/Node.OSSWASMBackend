@@ -50,7 +50,7 @@ export function getGame(db: Db, id: string): GameRow | undefined {
 export const gameUsable = (row: GameRow | undefined): row is GameRow =>
   !!row && row.status === "active" && row.dev_status === "approved";
 
-const HOSTED_EXEMPT = ["/v1/dev/", "/v1/admin/", "/v1/auth/itch/callback"];
+const HOSTED_EXEMPT = ["/v1/dev/", "/v1/admin/", "/v1/runner/", "/v1/auth/itch/callback"];
 
 export function registerGameScope(app: FastifyInstance): void {
   const { db, config } = app;

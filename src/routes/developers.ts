@@ -6,7 +6,9 @@ import { countPlayers, deleteGameData, deletePlayerData, saveBytes } from "../da
 import { now } from "../db.js";
 import { effectiveQuotas } from "../quotas.js";
 import { burnPasswordTime, generateKey, hashPassword, type KeyRow, verifyPassword } from "../secrets.js";
+import { removeGameBuildFiles } from "../rooms.js";
 import { registerGameManager } from "./game-manager.js";
+import { registerHosting } from "./hosting.js";
 import { safeEqual, sha256 } from "../auth.js";
 
 /**
@@ -282,6 +284,7 @@ export default async function developerRoutes(app: FastifyInstance) {
       }
       audit(db, actor(request), "game.delete", game.id, { name: game.name });
       deleteGameData(db, game.id);
+      removeGameBuildFiles(config, game.id);
       app.requestCounter.forget(game.id);
       return { ok: true };
     },
@@ -406,6 +409,15 @@ export default async function developerRoutes(app: FastifyInstance) {
     resolve: (request) => ownGame(request, (request.params as { id: string }).id),
     actor,
     noStore,
+  });
+
+  // ---- managed servers (mode, build upload, rooms) -----------------------------------------------------------------
+
+  registerHosting(app, {
+    base: "/v1/dev/games/:id",
+    routeOptions: { preHandler: requireDeveloper },
+    resolve: (request) => ownGame(request, (request.params as { id: string }).id),
+    actor,
   });
 
   // ---- players, installs, usage ------------------------------------------------------------------------------

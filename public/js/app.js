@@ -1075,6 +1075,21 @@
     }).catch(showError);
   }
 
+  function toggleManaged(g) {
+    var on = !g.managedAllowed;
+    formDialog({
+      title: on ? "Allow managed servers" : "Stop managed servers", icon: "plug", danger: true, text: g.name + "  " + g.id,
+      hint: on ? "This developer can upload a server program that your runner executes. Allow only developers you trust."
+        : "Running rooms of this game are closed."
+    }).then(function (vals) {
+      if (!vals) return;
+      return api("/v1/admin/games/" + encodeURIComponent(g.id) + "/hosting", { method: "PUT", body: { managedAllowed: on } }).then(function () {
+        toast((on ? "Managed servers allowed: " : "Managed servers stopped: ") + g.name);
+        reloadDev();
+      });
+    }).catch(showError);
+  }
+
   var QUOTA_FIELDS = [["maxServers", "Servers"], ["maxPlayers", "Players"], ["maxSaveBytesTotal", "Save bytes"], ["requestsPerMinute", "Requests / min"]];
   function editQuotas(g) {
     var def = dev.defaults || {};
@@ -1130,6 +1145,8 @@
             actionBtn("server", "Servers", "", function () { setGameFilter(g.id, "servers"); }),
             actionBtn("users", "Clients", "", function () { setGameFilter(g.id, "clients"); }),
             actionBtn("edit", "Edit quotas", "", function () { editQuotas(g); }),
+            actionBtn("plug", g.managedAllowed ? "Managed servers: allowed (click to stop)" : "Managed servers: off (click to allow)",
+              g.managedAllowed ? "ok" : "", function () { toggleManaged(g); }),
             g.status === "active"
               ? actionBtn("pause", "Suspend", "danger", function () { gameAction(g, "suspend"); })
               : actionBtn("play", "Activate", "ok", function () { gameAction(g, "activate"); }));

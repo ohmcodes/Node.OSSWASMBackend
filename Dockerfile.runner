@@ -1,0 +1,25 @@
+# Server runner: starts the Linux dedicated servers of managed games (docs/03-managed-servers.md).
+# Debian, not Alpine: Unreal binaries need glibc.
+# ---- build ----
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY tsconfig.json ./
+COPY src ./src
+RUN npx tsc -p tsconfig.json
+
+# ---- runtime ----
+# The runner uses only Node's own modules, so no npm install here. It gets no database and no JWT_SECRET.
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production \
+    RUNNER_WORK_DIR=/runner
+WORKDIR /app
+COPY package.json ./
+COPY --from=build /app/dist/runner ./dist/runner
+RUN mkdir -p /runner && chown node:node /runner
+# Unreal refuses to run as root.
+USER node
+VOLUME ["/runner"]
+CMD ["node", "dist/runner/index.js"]

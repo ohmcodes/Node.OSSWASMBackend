@@ -773,3 +773,81 @@ describe("database migration", () => {
     }
   });
 });
+
+describe("managed servers", () => {
+  let builds = "";
+  beforeEach(async () => {
+    builds = mkdtempSync(join(tmpdir(), "osswasm-builds-"));
+    await restart(hostedConfig({ runnerKey: "rk", buildsDir: builds }));
+  });
+  afterEach(() => rmSync(builds, { recursive: true, force: true }));
+
+  const allow = async (game: string, managedAllowed: boolean) =>
+    call("PUT", `/v1/admin/games/${game}/hosting`, { token: await admin(), payload: { managedAllowed } });
+  const chunk = (url: string, token: string, bytes: Buffer, offset: number) =>
+    app.inject({
+      method: "PUT",
+      url: `${url}/data?offset=${offset}`,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
+      payload: bytes,
+    });
+  const sync = (extra: Record<string, unknown> = {}) =>
+    call("POST", "/v1/runner/sync", { headers: { "x-runner-key": "rk" }, payload: { runnerId: "r", platform: "linux", capacity: 5, ...extra } });
+
+  it("needs the operator's permission to switch mode, upload or create rooms", async () => {
+    const dev = await setup();
+    const base = `/v1/dev/games/${dev.game}`;
+    expect((await call("PUT", `${base}/hosting`, { token: dev.token, payload: { serverMode: "managed" } })).status).toBe(403);
+    expect((await call("POST", `${base}/builds`, { token: dev.token, payload: { platform: "linux", size: 4 } })).status).toBe(403);
+    const player = await guest(dev.game);
+    expect((await call("POST", "/v1/rooms", { game: dev.game, token: player.token, payload: {} })).body.error).toBe("rooms_disabled");
+  });
+
+  it("uploads a build in chunks and hands it to the runner", async () => {
+    const dev = await setup();
+    const base = `/v1/dev/games/${dev.game}`;
+    expect((await allow(dev.game, true)).status).toBe(200);
+    expect((await call("PUT", `${base}/hosting`, { token: dev.token, payload: { serverMode: "managed" } })).status).toBe(200);
+
+    const data = Buffer.from([0x1f, 0x8b, 1, 2, 3, 4]);
+    const started = await call("POST", `${base}/builds`, { token: dev.token, payload: { platform: "linux", size: data.length } });
+    expect(started.status).toBe(201);
+    const url = `${base}/builds/${started.body.buildId}`;
+    expect((await chunk(url, dev.token, data.subarray(0, 3), 0)).statusCode).toBe(200);
+    expect((await chunk(url, dev.token, data.subarray(0, 3), 0)).statusCode).toBe(409);
+    expect((await call("POST", `${url}/complete`, { token: dev.token })).status).toBe(409);
+    expect((await chunk(url, dev.token, data.subarray(3), 3)).statusCode).toBe(200);
+    expect((await call("POST", `${url}/complete`, { token: dev.token })).status).toBe(200);
+
+    expect((await sync()).status).toBe(200);
+    const player = await guest(dev.game);
+    const room = await call("POST", "/v1/rooms", { game: dev.game, token: player.token, payload: {} });
+    expect(room.status).toBe(201);
+    const order = (await sync()).body.start[0];
+    expect(order).toMatchObject({ gameId: dev.game, build: { id: started.body.buildId } });
+    const file = await app.inject({ method: "GET", url: `/v1/runner/builds/${order.build.id}`, headers: { "x-runner-key": "rk" } });
+    expect(file.rawPayload.equals(data)).toBe(true);
+    expect((await app.inject({ method: "GET", url: `/v1/runner/builds/${order.build.id}` })).statusCode).toBe(401);
+
+    const registered = await registerServer(dev.game, order.key);
+    expect(registered.body.inviteCode).toBe(room.body.code);
+    const view = await call("GET", `${base}/hosting`, { token: dev.token });
+    expect(view.body).toMatchObject({ serverMode: "managed", runnerOnline: true, rooms: [{ code: room.body.code, status: "ready" }] });
+
+    // Another developer sees nothing; stopping permission closes the rooms.
+    const other = await setup("other@example.com");
+    expect((await call("GET", `${base}/hosting`, { token: other.token })).status).toBe(404);
+    expect((await allow(dev.game, false)).status).toBe(200);
+    expect((await call("GET", `${base}/hosting`, { token: dev.token })).body).toMatchObject({ serverMode: "own", rooms: [] });
+  });
+
+  it("rejects a file that is not a .tar.gz", async () => {
+    const dev = await setup();
+    await allow(dev.game, true);
+    const base = `/v1/dev/games/${dev.game}`;
+    const started = await call("POST", `${base}/builds`, { token: dev.token, payload: { platform: "windows", size: 4 } });
+    const url = `${base}/builds/${started.body.buildId}`;
+    await chunk(url, dev.token, Buffer.from("PK00"), 0);
+    expect((await call("POST", `${url}/complete`, { token: dev.token })).body.error).toBe("not_targz");
+  });
+});

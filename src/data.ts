@@ -34,7 +34,7 @@ export function deletePlayerData(db: Db, gameId: string, playerId: string): bool
   return true;
 }
 
-const GAME_TABLES = ["player_achievements", "player_stats", "achievement_defs", "scores", "saves", "identities", "installs", "servers", "players", "api_keys"];
+const GAME_TABLES = ["player_achievements", "player_stats", "achievement_defs", "scores", "saves", "identities", "installs", "servers", "players", "api_keys", "rooms", "server_builds"];
 
 function deleteGameRows(db: Db, gameId: string): void {
   for (const table of GAME_TABLES) db.prepare(`DELETE FROM ${table} WHERE game_id = ?`).run(gameId);

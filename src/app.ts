@@ -16,6 +16,7 @@ import relayPlugin, { createRelayState } from "./relay.js";
 import itchRoutes from "./routes/itch.js";
 import leaderboardRoutes from "./routes/leaderboards.js";
 import saveRoutes from "./routes/saves.js";
+import roomRoutes from "./routes/rooms.js";
 import serverRoutes from "./routes/servers.js";
 import siteRoutes from "./routes/site.js";
 
@@ -35,6 +36,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   app.decorate("db", db);
   app.decorate("config", config);
   app.decorate("relay", createRelayState());
+  app.decorate("runners", new Map());
   app.addHook("onClose", async () => db.close());
   app.decorate("httpStats", { requests: 0 });
   app.addHook("onResponse", async () => {
@@ -89,6 +91,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   await app.register(authRoutes);
   await app.register(itchRoutes);
   await app.register(serverRoutes);
+  await app.register(roomRoutes);
   await app.register(adminRoutes);
   await app.register(portalRoutes);
   await app.register(leaderboardRoutes);

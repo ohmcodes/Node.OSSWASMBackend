@@ -742,7 +742,7 @@
   // ---- game manager --------------------------------------------------------------------------------------------------------
   var TABS = [
     ["overview", "Overview", "grid"], ["players", "Players", "users"], ["servers", "Servers", "server"], ["clients", "Clients", "plug"],
-    ["keys", "Keys", "key"], ["audit", "Audit", "list"], ["danger", "Danger zone", "warn"]
+    ["hosting", "Hosting", "server"], ["keys", "Keys", "key"], ["audit", "Audit", "list"], ["danger", "Danger zone", "warn"]
   ];
   var TAB_KEY = "oss.portal.tab";
   var cur = null; // the mounted game view: {id, root, show(tab)}
@@ -1000,6 +1000,103 @@
       return [bar, msg, table.el];
     }
 
+    // ---- Hosting (own or managed servers) ----
+    function tabHosting() {
+      var msg = msgEl();
+      var info = h("p", { "class": "muted small" });
+      var mode = h("select", { id: "host-mode" },
+        h("option", { value: "own", text: "Own servers (you run and expose them)" }),
+        h("option", { value: "managed", text: "Managed servers (players press Create game)" }));
+      var platform = h("select", { id: "host-platform" }, h("option", { value: "linux", text: "Linux" }), h("option", { value: "windows", text: "Windows" }));
+      var file = h("input", { id: "host-file", type: "file", accept: ".tar.gz,.tgz" });
+      var send = h("button", { "class": "btn primary", type: "submit" }, icon("plus"), "Upload build");
+      var progress = h("p", { "class": "muted small", role: "status" });
+      var builds = h("div"), rooms = h("div");
+      var chunkBytes = 50 * 1024 * 1024, uploading = false;
+
+      var form = h("form", { "class": "keyform", novalidate: true },
+        h("div", { "class": "fld" }, h("label", { "for": "host-platform", text: "Platform" }), platform),
+        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.tar.gz)" }), file), send);
+
+      mode.addEventListener("change", function () {
+        api("PUT", base + "/hosting", { serverMode: mode.value }).then(function (res) {
+          if (res.status === 200) toast("Saved"); else showMsg(msg, errText(res, "Could not save"));
+          load();
+        });
+      });
+
+      function putChunk(url, blob) {
+        return fetch(url, { method: "PUT", headers: { authorization: "Bearer " + state.token, "content-type": "application/octet-stream" }, body: blob, credentials: "omit" })
+          .then(function (res) { if (!res.ok) throw new Error("Upload failed (" + res.status + ")"); });
+      }
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var f = file.files[0];
+        if (!f) { showMsg(msg, "Choose a .tar.gz file."); return; }
+        showMsg(msg, ""); send.disabled = true; uploading = true;
+        function done(text) { send.disabled = false; uploading = false; progress.textContent = ""; showMsg(msg, text || ""); load(); }
+        api("POST", base + "/builds", { platform: platform.value, size: f.size }).then(function (res) {
+          if (res.status !== 201) { done(errText(res, "Could not start the upload")); return; }
+          var url = base + "/builds/" + res.data.buildId;
+          var chain = Promise.resolve();
+          for (var at = 0; at < f.size; at += chunkBytes) {
+            (function (offset) {
+              chain = chain.then(function () {
+                progress.textContent = "Uploading " + bytes(offset) + " of " + bytes(f.size) + "...";
+                return putChunk(url + "/data?offset=" + offset, f.slice(offset, offset + chunkBytes));
+              });
+            })(at);
+          }
+          chain.then(function () { return api("POST", url + "/complete"); }).then(function (r) {
+            if (r.status !== 200) { done(errText(r, "Could not finish the upload")); return; }
+            toast("Build uploaded"); form.reset(); done();
+          }, function (err) { done(err.message); });
+        });
+      });
+
+      function removeBuild(b) {
+        ask({ title: "Delete build", danger: true, okIcon: "trash", okLabel: "Delete", text: "The " + b.platform + " build uploaded " + when(b.createdAt) + " is deleted." }).then(function (r) {
+          if (!r) return;
+          api("DELETE", base + "/builds/" + encodeURIComponent(b.id)).then(function (res) {
+            if (res.status !== 200) showMsg(msg, errText(res, "Could not delete"));
+            load();
+          });
+        });
+      }
+
+      function load() {
+        return api("GET", base + "/hosting").then(function (res) {
+          if (res.status !== 200) { showMsg(msg, errText(res, "Could not load hosting")); return; }
+          var d = res.data;
+          chunkBytes = d.chunkBytes;
+          mode.value = d.serverMode;
+          mode.disabled = !d.managedAllowed;
+          if (!uploading) send.disabled = !d.managedAllowed;
+          info.textContent = !d.managedAllowed ? "Managed servers need the operator's permission for this game. Ask them to enable it."
+            : !d.managedAvailable ? "This backend has no runner key set, so managed servers are off."
+              : d.runnerOnline ? "A server runner is online for this game." : "No server runner is online for this game yet (upload a build for its platform).";
+          clear(builds);
+          if (!d.builds.length) builds.appendChild(h("p", { "class": "muted small", text: "No build uploaded." }));
+          d.builds.forEach(function (b) {
+            builds.appendChild(h("div", { "class": "u-top" }, h("span", { text: b.platform + ", " + bytes(b.size) + ", " + when(b.createdAt) + (b.status === "ready" ? "" : " (unfinished)") }),
+              iconBtn("trash", "Delete build", { cls: "danger", onclick: function () { removeBuild(b); } })));
+          });
+          clear(rooms);
+          if (!d.rooms.length) rooms.appendChild(h("p", { "class": "muted small", text: "No games running." }));
+          d.rooms.forEach(function (r) {
+            rooms.appendChild(h("div", { "class": "u-top" }, h("span", null, h("code", { text: r.code }), " " + r.status + (r.error ? ": " + r.error : "")),
+              h("b", { text: r.players === null ? "-" : r.players + " / " + r.maxPlayers })));
+          });
+        });
+      }
+      var bar = liveStart(load);
+      return [bar, msg,
+        h("div", { "class": "card" }, h("h3", null, icon("server"), "Server mode"), h("div", { "class": "fld" }, h("label", { "for": "host-mode", text: "How this game gets servers" }), mode), info),
+        h("div", { "class": "card" }, h("h3", null, icon("plus"), "Server build"),
+          h("p", { "class": "muted small", text: "Pack the packaged server folder: tar -czf server.tar.gz -C <LinuxServer or WindowsServer folder> ." }), form, progress, builds),
+        h("div", { "class": "card" }, h("h3", null, icon("game"), "Running games"), rooms)];
+    }
+
     // ---- Keys ----
     function tabKeys() {
       var msg = msgEl();
@@ -1205,7 +1302,7 @@
           h("div", { "class": "row center wrapit" }, h("span", { "class": "muted small grow", text: "Delete this game and everything in it. You type the Game ID to confirm." }), delGame)))];
     }
 
-    var builders = { overview: tabOverview, players: tabPlayers, servers: tabServers, clients: tabClients, keys: tabKeys, audit: tabAudit, danger: tabDanger };
+    var builders = { overview: tabOverview, players: tabPlayers, servers: tabServers, clients: tabClients, hosting: tabHosting, keys: tabKeys, audit: tabAudit, danger: tabDanger };
 
     function show(tab) {
       if (!builders[tab]) tab = "overview";
