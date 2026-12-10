@@ -201,3 +201,23 @@ describe("managed rooms", () => {
     expect((await create(other)).statusCode).toBe(201);
   });
 });
+
+describe("servers started by hand", () => {
+  const adminRoutes = async () => {
+    // The operator routes need the dashboard sign-in; the behaviour below is in rooms.ts, so drive it directly.
+    return await import("../src/rooms.js");
+  };
+
+  it("stay up while empty until stopped", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { createRoom } = await adminRoutes();
+    await sync(); // makes the runner known
+    const made = createRoom(app, { gameId: "default", createdBy: "operator", public: true, maxPlayers: 4, pinned: true });
+    if (!("room" in made)) throw new Error(made.message);
+    const order = (await sync()).start[0] as Start;
+    const server = (await register({}, order.key)).json();
+    vi.setSystemTime(Date.now() + 3600_000);
+    await heartbeat(server, 0);
+    expect((await sync([{ roomId: made.room.id, state: "running" }])).keep).toEqual([made.room.id]);
+  });
+});

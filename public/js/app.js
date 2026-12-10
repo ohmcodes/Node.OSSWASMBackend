@@ -344,6 +344,7 @@
       samples = samples.concat(r[1].samples).slice(-360);
       setLive(true); $("#banner").hidden = true;
       render();
+      if (view === "servers") el.rooms.load();
       if (data.hostedMode) {
         loadDevList();
         if (view === "developers" && !dialogOpen()) reloadDev();
@@ -360,6 +361,13 @@
     });
   }
   function setLive(ok) { $("#live").className = "live" + (ok ? "" : " off"); $("#live").title = ok ? "Live" : "Offline"; }
+
+  /** api() in the shape js/rooms.js expects. */
+  function roomCall(method, path, body) {
+    return api(path, { method: method, body: body }).then(
+      function (data) { return { status: method === "POST" ? 201 : 200, data: data }; },
+      function (err) { if (err.status === 401) logout(); return { status: err.status || 0, data: { message: err.message } }; });
+  }
 
   // ---- views ------------------------------------------------------------------------------------
   var el = {};
@@ -387,6 +395,8 @@
     el.srvTable = null; el.relayTable = null; el.playerTable = null; el.clientsBuilt = false;
     sv.appendChild(h("div", { "class": "toolbar" }, search, el.chips[0], el.chips[1], el.chips[2]));
     sv.appendChild(el.srvBody);
+    el.rooms = OSSRooms.panel({ base: "/v1/admin", askGame: true, call: roomCall });
+    sv.appendChild(h("div", { "class": "card rooms-card" }, h("h3", null, icon("server"), "Managed servers"), el.rooms.el));
 
     el.clients = clear($("#view-clients"));
     el.system = clear($("#view-system"));
@@ -404,6 +414,7 @@
     var hash = name === "game" ? "game/" + gv.id : name;
     if (location.hash !== "#" + hash) history.replaceState(null, "", "#" + hash);
     render();
+    if (data && name === "servers") el.rooms.load();
     if (data && data.hostedMode) {
       if (name === "developers") { dv.loaded[dev.sub] = true; reloadDev(); }
       else if (name === "game") enterGame();

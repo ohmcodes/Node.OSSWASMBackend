@@ -1,6 +1,9 @@
 // Stands in for a packaged dedicated server in the runner test: registers like the plugin does, then heartbeats.
 const arg = (name) => process.argv.find((a) => a.startsWith(`-${name}=`))?.slice(name.length + 2) ?? "";
 
+import { appendFileSync } from "node:fs";
+
+appendFileSync(arg("ABSLOG"), `fake server up\nLogin request: ?Name=x?WasmOssTicket=secret.ticket.value\n`);
 const base = arg("WasmOssBackendUrl");
 const headers = { "content-type": "application/json", "x-game-id": arg("WasmOssGameId") };
 const response = await fetch(`${base}/v1/servers/register`, {

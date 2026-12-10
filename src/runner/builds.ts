@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -44,9 +44,27 @@ export async function makeExecutable(launcher: string): Promise<void> {
   }
 }
 
+/** Unpacks a .zip or .tar.gz (told apart by its first bytes) into `into`, both relative to `cwd`. */
+export async function unpack(cwd: string, archive: string, into: string): Promise<void> {
+  const handle = await open(join(cwd, archive), "r");
+  const magic = Buffer.alloc(2);
+  await handle.read(magic, 0, 2, 0).finally(() => handle.close());
+  // tar runs with relative names only: GNU tar reads "C:\..." as a remote host.
+  if (magic[0] !== 0x50 || magic[1] !== 0x4b) {
+    await run("tar", ["-xzf", archive, "-C", into], { cwd });
+  } else if (process.platform === "win32") {
+    // Windows' own tar reads zip; the GNU tar that Git puts on the PATH does not.
+    await run(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", archive, "-C", into], { cwd });
+  } else {
+    await run("unzip", ["-q", "-o", archive, "-d", into], { cwd, maxBuffer: 16 * 1024 * 1024 }).catch((error: { code?: number | string }) => {
+      if (error.code === "ENOENT") throw new Error("This runner has no unzip program: install it or upload a .tar.gz.");
+      if (error.code !== 1) throw error; // 1 = warnings only (Windows zips with backslashes in names)
+    });
+  }
+}
+
 /**
- * Downloads and unpacks one uploaded build into <cacheDir>/<id> (once). tar runs with relative names only: GNU tar reads
- * "C:\..." as a remote host.
+ * Downloads and unpacks one uploaded build into <cacheDir>/<id> (once).
  */
 export async function fetchBuild(cacheDir: string, id: string, url: string, headers: Record<string, string>): Promise<string> {
   const target = join(cacheDir, id);
@@ -60,7 +78,7 @@ export async function fetchBuild(cacheDir: string, id: string, url: string, head
     await pipeline(Readable.fromWeb(response.body as import("node:stream/web").ReadableStream), createWriteStream(join(cacheDir, archive)));
     await rm(join(cacheDir, unpacking), { recursive: true, force: true });
     await mkdir(join(cacheDir, unpacking));
-    await run("tar", ["-xzf", archive, "-C", unpacking], { cwd: cacheDir });
+    await unpack(cacheDir, archive, unpacking);
     await rename(join(cacheDir, unpacking), target);
     return target;
   } finally {

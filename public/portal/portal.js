@@ -1008,15 +1008,26 @@
         h("option", { value: "own", text: "Own servers (you run and expose them)" }),
         h("option", { value: "managed", text: "Managed servers (players press Create game)" }));
       var platform = h("select", { id: "host-platform" }, h("option", { value: "linux", text: "Linux" }), h("option", { value: "windows", text: "Windows" }));
-      var file = h("input", { id: "host-file", type: "file", accept: ".tar.gz,.tgz" });
+      var platformPicked = false;
+      platform.addEventListener("change", function () { platformPicked = true; });
+      var file = h("input", { id: "host-file", type: "file", accept: ".zip,.tar.gz,.tgz" });
       var send = h("button", { "class": "btn primary", type: "submit" }, icon("plus"), "Upload build");
       var progress = h("p", { "class": "muted small", role: "status" });
-      var builds = h("div"), rooms = h("div");
+      var builds = h("div");
+      var rooms = OSSRooms.panel({ base: base, call: api });
+      var idle = h("input", { id: "host-idle", type: "number", min: "10", max: "86400", step: "10" });
       var chunkBytes = 50 * 1024 * 1024, uploading = false;
 
       var form = h("form", { "class": "keyform", novalidate: true },
-        h("div", { "class": "fld" }, h("label", { "for": "host-platform", text: "Platform" }), platform),
-        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.tar.gz)" }), file), send);
+        h("div", { "class": "fld" }, h("label", { "for": "host-platform", text: "Runner's operating system" }), platform),
+        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.zip or .tar.gz)" }), file), send);
+
+      idle.addEventListener("change", function () {
+        api("PUT", base + "/hosting", { idleSeconds: idle.value ? Number(idle.value) : null }).then(function (res) {
+          if (res.status === 200) toast("Saved"); else showMsg(msg, errText(res, "Could not save"));
+          load();
+        });
+      });
 
       mode.addEventListener("change", function () {
         api("PUT", base + "/hosting", { serverMode: mode.value }).then(function (res) {
@@ -1032,7 +1043,7 @@
       form.addEventListener("submit", function (e) {
         e.preventDefault();
         var f = file.files[0];
-        if (!f) { showMsg(msg, "Choose a .tar.gz file."); return; }
+        if (!f) { showMsg(msg, "Choose a .zip or .tar.gz file."); return; }
         showMsg(msg, ""); send.disabled = true; uploading = true;
         function done(text) { send.disabled = false; uploading = false; progress.textContent = ""; showMsg(msg, text || ""); load(); }
         api("POST", base + "/builds", { platform: platform.value, size: f.size }).then(function (res) {
@@ -1081,20 +1092,19 @@
             builds.appendChild(h("div", { "class": "u-top" }, h("span", { text: b.platform + ", " + bytes(b.size) + ", " + when(b.createdAt) + (b.status === "ready" ? "" : " (unfinished)") }),
               iconBtn("trash", "Delete build", { cls: "danger", onclick: function () { removeBuild(b); } })));
           });
-          clear(rooms);
-          if (!d.rooms.length) rooms.appendChild(h("p", { "class": "muted small", text: "No games running." }));
-          d.rooms.forEach(function (r) {
-            rooms.appendChild(h("div", { "class": "u-top" }, h("span", null, h("code", { text: r.code }), " " + r.status + (r.error ? ": " + r.error : "")),
-              h("b", { text: r.players === null ? "-" : r.players + " / " + r.maxPlayers })));
-          });
+          if (!platformPicked && d.runnerPlatforms.length) platform.value = d.runnerPlatforms[0];
+          if (document.activeElement !== idle) idle.value = d.idleSeconds === null ? "" : d.idleSeconds;
+          idle.placeholder = String(d.defaultIdleSeconds);
+          rooms.load();
         });
       }
       var bar = liveStart(load);
       return [bar, msg,
-        h("div", { "class": "card" }, h("h3", null, icon("server"), "Server mode"), h("div", { "class": "fld" }, h("label", { "for": "host-mode", text: "How this game gets servers" }), mode), info),
+        h("div", { "class": "card" }, h("h3", null, icon("server"), "Server mode"), h("div", { "class": "fld" }, h("label", { "for": "host-mode", text: "How this game gets servers" }), mode), info,
+          h("div", { "class": "fld" }, h("label", { "for": "host-idle", text: "Close a player's server after it has been empty for (seconds)" }), idle)),
         h("div", { "class": "card" }, h("h3", null, icon("plus"), "Server build"),
-          h("p", { "class": "muted small", text: "Pack the packaged server folder: tar -czf server.tar.gz -C <LinuxServer or WindowsServer folder> ." }), form, progress, builds),
-        h("div", { "class": "card" }, h("h3", null, icon("game"), "Running games"), rooms)];
+          h("p", { "class": "muted small", text: "Zip the packaged server folder (or tar -czf server.tar.gz -C <folder> .). The runner runs it, not the backend: a Docker runner needs a Linux server build, a runner on a Windows PC needs a Windows one." }), form, progress, builds),
+        h("div", { "class": "card" }, h("h3", null, icon("game"), "Running games"), rooms.el)];
     }
 
     // ---- Keys ----

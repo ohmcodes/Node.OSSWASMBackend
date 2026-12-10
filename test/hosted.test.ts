@@ -847,7 +847,7 @@ describe("managed servers", () => {
     const base = `/v1/dev/games/${dev.game}`;
     const started = await call("POST", `${base}/builds`, { token: dev.token, payload: { platform: "windows", size: 4 } });
     const url = `${base}/builds/${started.body.buildId}`;
-    await chunk(url, dev.token, Buffer.from("PK00"), 0);
-    expect((await call("POST", `${url}/complete`, { token: dev.token })).body.error).toBe("not_targz");
+    await chunk(url, dev.token, Buffer.from("junk"), 0);
+    expect((await call("POST", `${url}/complete`, { token: dev.token })).body.error).toBe("not_archive");
   });
 });

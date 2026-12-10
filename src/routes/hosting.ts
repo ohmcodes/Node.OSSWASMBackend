@@ -42,7 +42,11 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
 
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "not_found", message: "No such game." });
   const settings = (gameId: string) =>
-    db.prepare("SELECT server_mode, managed_allowed FROM games WHERE id = ?").get(gameId) as { server_mode: string; managed_allowed: number };
+    db.prepare("SELECT server_mode, managed_allowed, idle_seconds FROM games WHERE id = ?").get(gameId) as {
+      server_mode: string;
+      managed_allowed: number;
+      idle_seconds: number | null;
+    };
   const allowed = (gameId: string) => settings(gameId).managed_allowed === 1;
   const notAllowed = (reply: FastifyReply) =>
     reply.code(403).send({ error: "managed_not_allowed", message: "The operator has not enabled managed servers for this game." });
@@ -75,6 +79,10 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       managedAllowed: row.managed_allowed === 1,
       managedAvailable: !!config.runnerKey,
       runnerOnline: liveRunners(app).some((r) => runnerCanServe(db, r, game.id)),
+      // The build's platform must be the runner machine's operating system.
+      runnerPlatforms: [...new Set(liveRunners(app).map((r) => r.platform))],
+      idleSeconds: row.idle_seconds,
+      defaultIdleSeconds: config.roomIdleSeconds,
       chunkBytes: CHUNK_BYTES,
       maxBuildBytes: config.maxBuildBytes,
       builds: builds.map((b) => ({ id: b.id, platform: b.platform, size: b.size, status: b.status, createdAt: b.created_at })),
@@ -82,23 +90,34 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
     };
   });
 
-  app.put<{ Body: { serverMode: "own" | "managed" } }>(
+  app.put<{ Body: { serverMode?: "own" | "managed"; idleSeconds?: number | null } }>(
     `${base}/hosting`,
     {
       ...routeOptions,
       schema: {
         params: gameParams,
-        body: { type: "object", required: ["serverMode"], additionalProperties: false, properties: { serverMode: { type: "string", enum: ["own", "managed"] } } },
+        body: {
+          type: "object",
+          minProperties: 1,
+          additionalProperties: false,
+          properties: { serverMode: { type: "string", enum: ["own", "managed"] }, idleSeconds: { type: ["integer", "null"], minimum: 10, maximum: 86400 } },
+        },
       },
     },
     async (request, reply) => {
       const game = resolve(request);
       if (!game) return notFound(reply);
-      const { serverMode } = request.body;
+      const { serverMode, idleSeconds } = request.body;
       if (serverMode === "managed" && !allowed(game.id)) return notAllowed(reply);
-      db.prepare("UPDATE games SET server_mode = ? WHERE id = ?").run(serverMode, game.id);
-      audit(db, actor(request), "game.server_mode", game.id, { serverMode });
-      return { serverMode };
+      if (serverMode) {
+        db.prepare("UPDATE games SET server_mode = ? WHERE id = ?").run(serverMode, game.id);
+        audit(db, actor(request), "game.server_mode", game.id, { serverMode });
+      }
+      if (idleSeconds !== undefined) {
+        db.prepare("UPDATE games SET idle_seconds = ? WHERE id = ?").run(idleSeconds, game.id);
+        audit(db, actor(request), "game.idle_seconds", game.id, { idleSeconds });
+      }
+      return { serverMode: settings(game.id).server_mode, idleSeconds: settings(game.id).idle_seconds };
     },
   );
 
@@ -171,9 +190,11 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       const handle = await open(file, "r");
       const magic = Buffer.alloc(2);
       await handle.read(magic, 0, 2, 0).finally(() => handle.close());
-      if (magic[0] !== 0x1f || magic[1] !== 0x8b) {
+      const gzip = magic[0] === 0x1f && magic[1] === 0x8b;
+      const zip = magic[0] === 0x50 && magic[1] === 0x4b;
+      if (!gzip && !zip) {
         await removeBuild(build);
-        return reply.code(400).send({ error: "not_targz", message: "The file is not a .tar.gz archive." });
+        return reply.code(400).send({ error: "not_archive", message: "The file is not a .zip or .tar.gz archive." });
       }
       db.prepare("UPDATE server_builds SET status = 'ready', created_at = ? WHERE id = ?").run(now(), build.id);
       const ready = db

@@ -12,7 +12,7 @@ RUN npx tsc -p tsconfig.json
 # ---- runtime ----
 # The runner uses only Node's own modules, so no npm install here. It gets no database and no JWT_SECRET.
 FROM node:24-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates unzip && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
     RUNNER_WORK_DIR=/runner
 WORKDIR /app

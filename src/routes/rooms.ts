@@ -1,18 +1,15 @@
-import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { randomToken, requirePlayer, safeEqual, sha256 } from "../auth.js";
-import { countServers } from "../data.js";
 import { now } from "../db.js";
-import { quotasFor } from "../game.js";
 import {
   buildFile,
   closeRoom,
+  createRoom,
   failRoom,
   issueJoinTicket,
   latestBuild,
   liveRunners,
-  newInviteCode,
   normalizeCode,
   type Platform,
   type RoomRow,
@@ -30,6 +27,7 @@ interface SyncBody {
   capacity: number;
   localGames?: string[];
   instances?: { roomId: string; state: "running" | "exited"; error?: string }[];
+  logs?: { roomId: string; text: string }[];
 }
 
 export default async function roomRoutes(app: FastifyInstance) {
@@ -72,29 +70,16 @@ export default async function roomRoutes(app: FastifyInstance) {
         .get(request.gameId, request.user.sub) as unknown as RoomRow | undefined;
       if (mine) return roomView(mine);
 
-      const active = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE status != 'failed'").get() as { n: number }).n;
-      if (active >= config.roomMaxTotal) {
-        return reply.code(503).send({ error: "no_capacity", message: "All game servers are busy. Try again shortly." });
-      }
-      const quotas = quotasFor(app, request.gameId);
-      if (quotas) {
-        const starting = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE game_id = ? AND status = 'starting'").get(request.gameId) as { n: number }).n;
-        if (countServers(db, request.gameId) + starting >= quotas.maxServers) {
-          return reply.code(429).send({ error: "quota_exceeded", message: "This game has reached its server limit." });
-        }
-      }
-      if (!liveRunners(app).some((r) => runnerCanServe(db, r, request.gameId))) {
-        return reply.code(503).send({ error: "no_runner", message: "No server host is available for this game right now." });
-      }
-
-      const id = randomUUID();
-      const t = now();
-      db.prepare("INSERT INTO rooms (id, game_id, code, created_by, public, max_players, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
-        id, request.gameId, newInviteCode(db, request.gameId), request.user.sub,
-        request.body?.public ? 1 : 0, request.body?.maxPlayers ?? null, t, t,
-      );
-      request.log.info({ roomId: id }, "room created");
-      return reply.code(201).send(roomView(getRoom(id) as RoomRow));
+      const made = createRoom(app, {
+        gameId: request.gameId,
+        createdBy: request.user.sub,
+        public: request.body?.public === true,
+        maxPlayers: request.body?.maxPlayers ?? null,
+        pinned: false,
+      });
+      if (!("room" in made)) return reply.code(made.status).send({ error: made.error, message: made.message });
+      request.log.info({ roomId: made.room.id }, "room created");
+      return reply.code(201).send(roomView(made.room));
     },
   );
 
@@ -165,6 +150,7 @@ export default async function roomRoutes(app: FastifyInstance) {
     "/v1/runner/sync",
     {
       preHandler: requireRunner,
+      bodyLimit: 4 * 1024 * 1024, // carries the new log lines of every running server
       schema: {
         body: {
           type: "object",
@@ -175,6 +161,16 @@ export default async function roomRoutes(app: FastifyInstance) {
             platform: { type: "string", enum: ["windows", "linux"] },
             capacity: { type: "integer", minimum: 0, maximum: 1000 },
             localGames: { type: "array", maxItems: 100, items: { type: "string", maxLength: 64 } },
+            logs: {
+              type: "array",
+              maxItems: 1000,
+              items: {
+                type: "object",
+                required: ["roomId", "text"],
+                additionalProperties: false,
+                properties: { roomId: { type: "string", maxLength: 64 }, text: { type: "string", maxLength: 100000 } },
+              },
+            },
             instances: {
               type: "array",
               maxItems: 1000,
@@ -194,7 +190,12 @@ export default async function roomRoutes(app: FastifyInstance) {
       },
     },
     async (request) => {
-      const { runnerId, platform, capacity, localGames = [], instances = [] } = request.body;
+      const { runnerId, platform, capacity, localGames = [], instances = [], logs = [] } = request.body;
+      // Logs first: the last lines of a server that just exited must be kept before its room is closed below.
+      for (const { roomId, text } of logs) {
+        const room = getRoom(roomId);
+        if (room && room.runner_id === runnerId) app.roomLogs.append(roomId, room.game_id, room.code, text);
+      }
       const runner = { platform, capacity, localGames, lastSeen: now() };
       app.runners.set(runnerId, runner);
       sweep();

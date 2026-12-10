@@ -17,6 +17,7 @@ import itchRoutes from "./routes/itch.js";
 import leaderboardRoutes from "./routes/leaderboards.js";
 import saveRoutes from "./routes/saves.js";
 import roomRoutes from "./routes/rooms.js";
+import { RoomLogs } from "./room-logs.js";
 import serverRoutes from "./routes/servers.js";
 import siteRoutes from "./routes/site.js";
 
@@ -37,6 +38,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   app.decorate("config", config);
   app.decorate("relay", createRelayState());
   app.decorate("runners", new Map());
+  app.decorate("roomLogs", new RoomLogs());
   app.addHook("onClose", async () => db.close());
   app.decorate("httpStats", { requests: 0 });
   app.addHook("onResponse", async () => {

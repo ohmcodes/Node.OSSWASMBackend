@@ -12,7 +12,7 @@
 ## Invite codes (both modes)
 
 Every registered server gets a 6-character code (no `0/O/1/I`). Players join with `POST /v1/join-code {code}`;
-the plugin node is **Join By Invite Code** and the sample's key is **0**.
+the plugin node is **Join By Invite Code** and the sample's key is **V**.
 
 A server started with `-WasmOssPrivate` (sample: `./scripts/run-server.ps1 -Private`) is left out of the list and can
 only be joined with its code. It also requires join tickets, so nobody can skip the code by connecting to the address.
@@ -49,7 +49,7 @@ The idle timer follows the server's heartbeat (every 10 s by default), so closin
    $env:RUNNER_LOCAL_BUILD = "D:\path\to\Packaged\WindowsServer"; $env:RUNNER_ADDRESS = "127.0.0.1"; npm run runner
    ```
 
-4. Client: **1** (login), **C** (create a game). Second client: **1**, **0**, type the code.
+4. Client: **1** (login), **C** (create a game). Second client: **1**, **V**, type the code.
 
 Server logs: `data/runner/logs/<room id>.log`.
 
@@ -71,12 +71,46 @@ The runner is a second container (`Dockerfile.runner`, Debian because Unreal nee
 
 Wine is not a supported way to run a Windows server; use a Linux build.
 
+## Start, stop and watch servers by hand
+
+| Who | Where |
+|---|---|
+| Operator (any game) | `/admin/` > **Servers** > *Managed servers* |
+| Developer (own game) | `/portal/` > your game > **Hosting** > *Running games* |
+
+- **Start server** needs no game client. It shows in the server list (untick for code only) and, with *Keep running when
+  empty* ticked, stays up until you press **Stop** (click twice). Players join it from the list or with its code.
+- **Log** shows the server's output live (a few seconds behind). Join tickets and keys are blanked. The backend keeps
+  the last 256 KB per server in memory, also after the server stopped; the full file is on the runner in `logs/`.
+- Logs exist only for servers the runner starts. A server you run yourself (`run-server.ps1`) logs where you run it.
+- A kept-running server is not restarted after a crash or a runner restart.
+
+How long a **player-created** server may stay empty: `ROOM_IDLE_SECONDS` (default 120), or per game in the portal's
+Hosting tab. `ROOM_JOIN_TIMEOUT_SECONDS` covers one that nobody ever joined.
+
+## PC and editor players on a Docker runner
+
+Web players reach servers through the backend's relay. **PC players (including Play In Editor) connect straight to the
+address the server registers**, which by default is the container's own (`172.x...`) and unreachable: the join times out
+and the player stays alone on the default map. Fix:
+
+1. Set `RUNNER_ADDRESS` to the Docker host's LAN IP (for example `192.168.1.50`).
+2. Redeploy. The compose file publishes UDP `7800-7819` for the runner.
+
+That covers players on your network. Players over the internet also need that UDP range forwarded on the router and
+`RUNNER_ADDRESS` set to the public IP (the relay then needs NAT loopback). Web players need none of this.
+
+## Which platform to upload
+
+The build runs on the **runner machine**, not the backend. Docker runner = **Linux** server build. A runner started with
+`npm run runner` on a Windows PC = **Windows** server build. Upload a `.zip` or `.tar.gz` of the packaged server folder.
+
 ## Hosted mode: who may use managed servers
 
 An uploaded build is a program that runs on your machine. So:
 
 1. The operator opens the dashboard (`/admin/` > Developers > Games) and clicks the plug icon: **allow managed servers**.
-2. The developer opens the portal, tab **Hosting**: choose *Managed servers* and upload `server.tar.gz`
+2. The developer opens the portal, tab **Hosting**: choose *Managed servers* and upload the server build (`.zip` or `.tar.gz`)
    (sent in 50 MB parts, so proxies with a 100 MB request limit are fine).
 
 **Allow only developers you trust.** The separate runner container keeps the database and `JWT_SECRET` away from game
@@ -88,6 +122,35 @@ registration is refused.
 
 The first room after an upload also downloads and unpacks the build; raise `ROOM_START_TIMEOUT_SECONDS` if that takes
 longer than 3 minutes.
+
+## Getting a build to the runner (you never log in to it)
+
+The runner has no web page, login or open port. It calls the backend, and downloads the build when a player creates a
+game. So the build goes to the **backend**:
+
+1. Start the runner. Portainer: the stack must be built from the Git repository (there is no published runner image).
+   Add the environment variables `RUNNER_KEY` (long random value) and `COMPOSE_PROFILES=runner`, then redeploy.
+2. Operator: `/admin/` > Developers > Games > plug icon (**allow managed servers**).
+3. Developer: `/portal/` > your game > **Hosting** > *Managed servers* > choose `LinuxServer.tar.gz` > **Upload build**.
+4. The same tab says "A server runner is online for this game" once runner and build match.
+
+To look inside the runner (only for debugging): Portainer > Containers > `osswasm-runner` > **Logs** (rooms starting
+and closing) or **Console** (user `node`). Each game server's own log is `/runner/logs/<room id>.log`.
+
+## "Create failed: Server exited (code N) (HTTP 409)"
+
+The backend and runner worked; the game server program stopped right after starting. Code 134 means it aborted.
+
+- Package the server as **Development** while testing (`package.ps1` does by default). A Shipping server writes no log.
+- Pack with `scripts/pack-server.ps1 -Platform Linux`. A plain `tar` of the folder's full path puts it under
+  `UE5 Projects/...` inside the archive.
+- See the error: Portainer > `osswasm-runner` > Console, then
+
+  ```sh
+  cd "$(dirname "$(find /runner/builds -name '*Server.sh' | head -n 1)")" && ./*Server.sh -log -stdout -unattended -port=7900; echo exit $?
+  ```
+
+  With a Development build the room logs are also in `/runner/logs/`.
 
 ## Where the runner may run
 
@@ -105,3 +168,14 @@ Native PC clients do not use the relay: they can reach managed servers only on t
 - **A one-room key** per server instead of the game's server key: it dies with the room.
 - **Rooms live in the database**, processes in the runner. Each sync compares the two, so a lost order is sent again and
   a process without a room is killed.
+
+### Exit code 134 right after `listening on port` (CPU without SSE4)
+Unreal servers need a CPU with SSE4.2. Virtual machines with a generic CPU type (`kvm64`, `qemu64`) hide it, and the
+server aborts while loading the map. In the runner console:
+
+```sh
+grep -m1 'model name' /proc/cpuinfo; grep -m1 flags /proc/cpuinfo | grep -o -w -E 'sse4_1|sse4_2|avx|avx2'
+```
+
+If `sse4_2` is missing, set the VM's CPU type to the host's (Proxmox: **host**; TrueNAS: **Host Passthrough**), then shut
+the VM down and start it again.

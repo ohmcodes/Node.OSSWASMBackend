@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
-import { findServer } from "../src/runner/builds.js";
+import { findServer, unpack } from "../src/runner/builds.js";
 import { Runner } from "../src/runner/runner.js";
 
 const dirs: string[] = [];
@@ -33,6 +33,19 @@ describe("server runner", () => {
     expect(await findServer(root, "windows")).toBe(join(root, "Game", "Binaries", "Win64", "GameServer.exe"));
     expect(await findServer(root, "linux")).toBe(join(root, "GameServer.sh"));
     expect(await findServer(temp(), "linux")).toBeUndefined();
+  });
+
+  it("unpacks a zip as well as a tar.gz", async () => {
+    // A zip with one file, "a.txt" holding "hi" (stored, not compressed).
+    const zip = Buffer.from(
+      "UEsDBBQAAAAAAAAAIQCsKpPYAgAAAAIAAAAFAAAAYS50eHRoaVBLAQIUABQAAAAAAAAAIQCsKpPYAgAAAAIAAAAFAAAAAAAAAAAAAACAAQAAAABhLnR4dFBLBQYAAAAAAQABADMAAAAlAAAAAAA=",
+      "base64",
+    );
+    const dir = temp();
+    writeFileSync(join(dir, "b.tar.gz"), zip);
+    mkdirSync(join(dir, "out"));
+    await unpack(dir, "b.tar.gz", "out");
+    expect(readFileSync(join(dir, "out", "a.txt"), "utf8")).toBe("hi");
   });
 
   it("starts a server for a room and stops it when the room closes", async () => {
@@ -66,6 +79,9 @@ describe("server runner", () => {
 
       const joined = await app.inject({ method: "POST", url: "/v1/join-code", headers, payload: { code: room.code } });
       expect(joined.json().connectUrl).toMatch(/^127\.0\.0\.1:178\d\d$/);
+
+      await until(async () => (app.roomLogs.read(room.roomId, 0)?.text ?? "").includes("fake server up"));
+      expect(app.roomLogs.read(room.roomId, 0)?.text).toContain("WasmOssTicket=***");
 
       await app.inject({ method: "DELETE", url: `/v1/rooms/${room.roomId}`, headers });
       await until(async () => messages.some((m) => m.startsWith("closing room")));

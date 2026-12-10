@@ -49,4 +49,5 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK"] as const) {
 }
 
 console.log(`[runner] backend ${backendUrl}`);
+console.log(`[runner] game servers are reached at ${env.RUNNER_ADDRESS || firstIPv4()}${env.RUNNER_ADDRESS ? "" : " (set RUNNER_ADDRESS if PC players cannot connect)"}`);
 await runner.start();

@@ -3,7 +3,9 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Config } from "./config.js";
+import { countServers } from "./data.js";
 import { type Db, now } from "./db.js";
+import { quotasFor } from "./game.js";
 
 /**
  * Invite codes, join tickets and the life cycle of managed rooms. A "room" is a player-created game: the runner starts a
@@ -47,6 +49,8 @@ export interface RoomRow {
   key_hash: string | null;
   server_id: string | null;
   ever_joined: number;
+  /** Started by hand from the dashboard or portal: never closed for being empty. */
+  pinned: number;
   error: string;
   created_at: number;
   last_active_at: number;
@@ -129,10 +133,54 @@ export function sweepRooms(db: Db, config: Config): void {
         closeRoom(db, room.id);
         continue;
       }
-      const limit = room.ever_joined ? config.roomIdleSeconds : config.roomJoinTimeoutSeconds;
+      if (room.pinned) continue;
+      const limit = room.ever_joined ? idleSeconds(db, config, room.game_id) : config.roomJoinTimeoutSeconds;
       if (server.players === 0 && t - room.last_active_at > limit * 1000) closeRoom(db, room.id);
     }
   }
+}
+
+/** Seconds a room may stay empty after its last player left: the game's own value, else ROOM_IDLE_SECONDS. */
+export function idleSeconds(db: Db, config: Config, gameId: string): number {
+  const game = db.prepare("SELECT idle_seconds FROM games WHERE id = ?").get(gameId) as { idle_seconds: number | null } | undefined;
+  return game?.idle_seconds ?? config.roomIdleSeconds;
+}
+
+export interface NewRoom {
+  gameId: string;
+  createdBy: string;
+  public: boolean;
+  maxPlayers: number | null;
+  pinned: boolean;
+}
+
+/** Queues a room for a runner, or says why none can be started right now. */
+export function createRoom(app: FastifyInstance, options: NewRoom): { room: RoomRow } | { status: number; error: string; message: string } {
+  const { db, config } = app;
+  if (!roomsEnabled(db, config, options.gameId)) {
+    return { status: 403, error: "rooms_disabled", message: "This game does not use managed servers." };
+  }
+  const active = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE status != 'failed'").get() as { n: number }).n;
+  if (active >= config.roomMaxTotal) return { status: 503, error: "no_capacity", message: "All game servers are busy. Try again shortly." };
+  const quotas = quotasFor(app, options.gameId);
+  if (quotas) {
+    const starting = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE game_id = ? AND status = 'starting'").get(options.gameId) as { n: number }).n;
+    if (countServers(db, options.gameId) + starting >= quotas.maxServers) {
+      return { status: 429, error: "quota_exceeded", message: "This game has reached its server limit." };
+    }
+  }
+  if (!liveRunners(app).some((r) => runnerCanServe(db, r, options.gameId))) {
+    return { status: 503, error: "no_runner", message: "No server host is available for this game right now." };
+  }
+  const id = randomUUID();
+  const t = now();
+  db.prepare("INSERT INTO rooms (id, game_id, code, created_by, public, max_players, pinned, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    id, options.gameId, newInviteCode(db, options.gameId), options.createdBy,
+    options.public ? 1 : 0, options.maxPlayers, options.pinned ? 1 : 0, t, t,
+  );
+  const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(id) as unknown as RoomRow;
+  app.roomLogs.open(id, room.game_id, room.code);
+  return { room };
 }
 
 /** May players of this game create rooms? Hosted: the developer chose "managed" and the operator allowed it. */
@@ -156,6 +204,7 @@ export const runnerCanServe = (db: Db, runner: RunnerInfo, gameId: string): bool
 export const liveRunners = (app: FastifyInstance): RunnerInfo[] =>
   [...app.runners.values()].filter((r) => r.lastSeen >= now() - RUNNER_TTL_MS);
 
+/** The uploaded archive. The name says .tar.gz for old uploads' sake; it may hold a zip (the runner looks inside). */
 export const buildFile = (config: Config, gameId: string, buildId: string): string =>
   join(config.buildsDir, gameId, `${buildId}.tar.gz`);
 

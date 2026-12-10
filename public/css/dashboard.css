@@ -287,3 +287,16 @@ select:hover { border-color: var(--accent); }
   .top { gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Managed game servers (js/rooms.js) */
+.card.rooms-card { margin-top: 12px; }
+.roomform select { height: 36px; max-width: 280px; padding: 0 10px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px; }
+.roomform { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 12px; }
+.roomform input[type=text], .roomform input[type=number] { height: 36px; padding: 0 10px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px; width: 160px; }
+label.check { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; }
+.confirm label.check input { width: auto; height: auto; }
+.roomrow { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--border); }
+.roomrow .muted { flex: 1; min-width: 180px; }
+.row.between { justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.confirm.logdlg { width: 960px; max-width: 96vw; }
+.logview { height: 60vh; overflow: auto; margin: 12px 0; padding: 10px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: 10px; font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

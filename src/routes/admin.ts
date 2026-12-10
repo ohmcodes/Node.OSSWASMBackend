@@ -11,6 +11,7 @@ import { newRecoveryCodes, newSecret, otpauthUri, verifyTotp } from "../totp.js"
 import { VERSION } from "../app.js";
 import { type PageQuery, type PageSpec, likePattern, pagingProps, resolvePage } from "../paging.js";
 import { registerHostedAdmin } from "./admin-hosted.js";
+import { registerRoomControl } from "./room-control.js";
 
 /**
  * Admin dashboard: static files in /public served under /admin/, plus a small JSON API under /v1/admin/.
@@ -278,6 +279,8 @@ export default async function adminRoutes(app: FastifyInstance) {
   const noStore = (reply: FastifyReply) => reply.header("cache-control", "no-store");
 
   /** Cheap key check used by the login screen. */
+  registerRoomControl(app, { base: "/v1/admin", routeOptions: { preHandler: requireAdmin, ...apiConfig }, actor: () => "operator" });
+
   app.get("/v1/admin/ping", { preHandler: requireAdmin, ...apiConfig }, async (_request, reply) => {
     noStore(reply);
     return { ok: true, version: VERSION };

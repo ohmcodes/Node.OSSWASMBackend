@@ -1,6 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fetchBuild, findServer, makeExecutable } from "./builds.js";
 
@@ -46,6 +46,8 @@ interface Instance {
   child?: ChildProcess;
   exe?: string;
   exited?: string; // why it ended; reported to the backend once
+  logFile?: string;
+  logSent?: number; // bytes of logFile already delivered to the backend
   stopped?: boolean; // we were told to stop it
 }
 
@@ -63,6 +65,31 @@ function killTree(pid: number): void {
     else process.kill(-pid, "SIGKILL");
   } catch {
     // already gone
+  }
+}
+
+/** Join tickets and keys appear in a server's own log (the login URL): they must not leave this machine. */
+const redact = (text: string) =>
+  text.replace(/(WasmOssTicket=)[^?\s"&]+/g, "$1***").replace(/oss_(srv|dev|ins)_[A-Za-z0-9_-]+/g, "oss_$1_***");
+
+/** Complete lines written since `from` (at most `max` bytes, skipping ahead when the server wrote more than that). */
+function readNewLines(file: string, from: number, max: number): { text: string; next: number } {
+  let handle: number | undefined;
+  try {
+    handle = openSync(file, "r");
+    const size = fstatSync(handle).size;
+    if (size < from) from = 0; // the file was started again
+    const start = Math.max(from, size - max);
+    const buffer = Buffer.alloc(size - start);
+    const read = readSync(handle, buffer, 0, buffer.length, start);
+    const end = buffer.subarray(0, read).lastIndexOf(10) + 1; // keep a half-written line for next time
+    if (!end) return { text: "", next: from };
+    const note = start > from ? "[... lines skipped ...]\n" : "";
+    return { text: note + redact(buffer.toString("utf8", 0, end)), next: start + end };
+  } catch {
+    return { text: "", next: from }; // no log file (yet)
+  } finally {
+    if (handle !== undefined) closeSync(handle);
   }
 }
 
@@ -141,6 +168,15 @@ export class Runner {
       state: i.exited ? ("exited" as const) : ("running" as const),
       ...(i.exited ? { error: i.exited } : {}),
     }));
+    const share = Math.floor((256 * 1024) / Math.max(1, this.instances.size));
+    const logs: { roomId: string; text: string }[] = [];
+    const read: [Instance, number][] = [];
+    for (const [roomId, instance] of this.instances) {
+      if (!instance.logFile) continue;
+      const { text, next } = readNewLines(instance.logFile, instance.logSent ?? 0, Math.min(share, 64 * 1024));
+      if (text) logs.push({ roomId, text });
+      read.push([instance, next]);
+    }
     let answer: { intervalSeconds: number; keep: string[]; start: StartOrder[] };
     try {
       const response = await fetch(`${options.backendUrl}/v1/runner/sync`, {
@@ -152,12 +188,14 @@ export class Runner {
           capacity: options.capacity,
           localGames: options.localBuild || options.serverCommand ? options.localGames : [],
           instances: reported,
+          logs,
         }),
         signal: AbortSignal.timeout(15_000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       answer = (await response.json()) as typeof answer;
       this.lastError = "";
+      for (const [instance, next] of read) instance.logSent = next;
     } catch (error) {
       // Backend down or restarting: keep the games running and try again.
       const message = `backend not reachable: ${(error as Error).message}`;
@@ -222,6 +260,7 @@ export class Runner {
       instance.port = port;
       const [exe, ...before] = await this.command(order);
       if (instance.stopped || !exe) return;
+      const logFile = resolve(options.workDir, "logs", `${order.roomId}.log`);
       const args = [
         ...before,
         "-log",
@@ -234,7 +273,7 @@ export class Runner {
         `-WasmOssInviteCode=${order.code}`,
         "-WasmOssRequireTicket",
         ...(order.maxPlayers ? [`-WasmOssMaxPlayers=${order.maxPlayers}`] : []),
-        `-ABSLOG=${resolve(options.workDir, "logs", `${order.roomId}.log`)}`,
+        `-ABSLOG=${logFile}`,
         ...options.extraArgs,
       ];
       // The server gets its one-room key and nothing of the runner's own secrets.
@@ -249,6 +288,7 @@ export class Runner {
       });
       instance.child = child;
       instance.exe = exe;
+      instance.logFile = logFile;
       const ended = (why: string) => {
         if (instance.stopped || instance.exited) return;
         instance.exited = why;

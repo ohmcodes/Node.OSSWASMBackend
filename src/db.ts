@@ -231,6 +231,8 @@ function migrateColumns(db: Db): void {
     ["servers", "room_id", "TEXT"],
     ["games", "server_mode", "TEXT NOT NULL DEFAULT 'own'"],
     ["games", "managed_allowed", "INTEGER NOT NULL DEFAULT 0"],
+    ["games", "idle_seconds", "INTEGER"],
+    ["rooms", "pinned", "INTEGER NOT NULL DEFAULT 0"],
   ] as const;
   for (const [table, column, type] of added) {
     if (!hasColumn(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);

@@ -98,7 +98,8 @@ Auth headers: players send `Authorization: Bearer <token>`; dedicated servers se
 | GET / DELETE | `/v1/rooms/:id` | player (creator) | status / close the room |
 | POST | `/v1/runner/sync` | `x-runner-key` | `{runnerId, platform, capacity, localGames?, instances?}` → `{intervalSeconds, keep, start}` |
 | GET | `/v1/runner/builds/:id` | `x-runner-key` | the uploaded `.tar.gz` |
-| GET / PUT | `/v1/dev/games/:id/hosting` | developer | server mode, builds, running rooms / `{serverMode: "own" \| "managed"}` |
+| GET / PUT | `/v1/dev/games/:id/hosting` | developer | server mode, builds, running rooms / `{serverMode: "own" \| "managed", idleSeconds}` |
+| GET / POST / DELETE | `/v1/admin/rooms`, `/v1/dev/games/:id/rooms[/:roomId]` | operator / developer | list, start and stop managed servers; `.../:roomId/log?after=` reads the live log |
 | POST | `/v1/dev/games/:id/builds` | developer | `{platform, size}` → `{buildId, chunkBytes}`, then `PUT .../builds/:buildId/data?offset=` and `POST .../complete` |
 | PUT | `/v1/admin/games/:id/hosting` | operator | `{managedAllowed}` |
 
