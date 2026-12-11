@@ -107,14 +107,26 @@ log, which developers can read, usually prints its command line.
 ## PC and editor players on a Docker runner
 
 Web players reach servers through the backend's relay. **PC players (including Play In Editor) connect straight to the
-address the server registers**, which by default is the container's own (`172.x...`) and unreachable: the join times out
-and the player stays alone on the default map. Fix:
+address the server registers**, over UDP `7800-7819`.
 
-1. Set `RUNNER_ADDRESS` to the Docker host's LAN IP (for example `192.168.1.50`).
-2. Redeploy. The compose file publishes UDP `7800-7819` for the runner.
+You normally set nothing: the compose file runs the runner with `network_mode: host`, so it sees the host's network
+and picks the address of its default route. Check the runner's log:
 
-That covers players on your network. Players over the internet also need that UDP range forwarded on the router and
-`RUNNER_ADDRESS` set to the public IP (the relay then needs NAT loopback). Web players need none of this.
+```
+[runner] game servers are reached at 192.168.1.50 (detected)
+```
+
+Set `RUNNER_ADDRESS` only to override it: a machine with several networks, or players over the internet (the public IP,
+with that UDP range forwarded on the router; the relay then needs NAT loopback).
+
+**Why host networking.** A container on a normal Docker network cannot see the host's address, only its own `172.x`.
+
+**What it costs.** The runner and the game servers it starts are not network-isolated from the host: they can reach
+services that listen only on the host itself. If you run server builds from developers you do not fully trust, remove
+`network_mode: host`, publish `ports: ["7800-7819:7800-7819/udp"]`, set `RUNNER_BACKEND_URL` back to
+`http://osswasm-backend:3020` and set `RUNNER_ADDRESS` by hand.
+
+Host networking works this way on Linux hosts, not on Docker Desktop (set `RUNNER_ADDRESS` there, as above).
 
 ## Which platform to upload
 

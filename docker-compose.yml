@@ -45,8 +45,9 @@ services:
       - osswasm-data:/data
 
   # Runs the dedicated servers of managed games. Start it with: docker compose --profile runner up -d --build
-  # Web players reach these servers through the backend's relay. PC (editor, .exe) players connect straight over UDP:
-  # set RUNNER_ADDRESS to this Docker host's LAN IP. No router port forwarding is needed for players on your network.
+  # It shares the host's network (Linux), so it finds the host's LAN address by itself and PC (editor, .exe) players
+  # can connect over UDP. Web players go through the backend's relay. No router port forwarding is needed on your LAN.
+  # Host networking also lets uploaded server builds reach services on this host: see docs/03-managed-servers.md.
   osswasm-runner:
     profiles: ["runner"]
     build:
@@ -55,21 +56,20 @@ services:
     image: osswasm-runner:local
     container_name: osswasm-runner
     restart: unless-stopped
+    network_mode: host
     depends_on:
       - osswasm-backend
     environment:
       RUNNER_KEY: ${RUNNER_KEY:-}
-      RUNNER_BACKEND_URL: http://osswasm-backend:3020
+      RUNNER_BACKEND_URL: http://127.0.0.1:${HOST_PORT:-3020}
       RUNNER_CAPACITY: ${RUNNER_CAPACITY:-10}
-      # Address players and the relay use for the game servers. Empty = the container's own (web players only).
+      # Address players and the relay use for the game servers. Empty = detected (the host's own).
       RUNNER_ADDRESS: ${RUNNER_ADDRESS:-}
       RUNNER_PORT_MIN: "7800"
       RUNNER_PORT_MAX: "7819"
       # Only for a build you copy into the volume yourself (self-hosted); uploads from the portal need neither.
       RUNNER_LOCAL_BUILD: ${RUNNER_LOCAL_BUILD:-}
       RUNNER_LOCAL_GAMES: ${RUNNER_LOCAL_GAMES:-default}
-    ports:
-      - "7800-7819:7800-7819/udp"
     volumes:
       - osswasm-runner:/runner
 

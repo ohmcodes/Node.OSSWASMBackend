@@ -6,6 +6,7 @@ import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { findServer, unpack } from "../src/runner/builds.js";
 import { restartRoom, type RoomRow, stopRoom } from "../src/rooms.js";
+import { detectAddress, firstAddress } from "../src/runner/address.js";
 import { launchArgsProblem, splitLaunchArgs } from "../src/runner/launch-args.js";
 import { Runner } from "../src/runner/runner.js";
 
@@ -43,6 +44,13 @@ describe("server runner", () => {
     expect(launchArgsProblem("-Port=1")).toContain("-Port");
     expect(launchArgsProblem('"-WasmOssPublicAddress=evil:1"')).toContain("-WasmOssPublicAddress");
     expect(launchArgsProblem("-a\n-b")).not.toBe("");
+  });
+
+  it("detects its own address, skipping self-assigned ones", async () => {
+    const adapter = (address: string, internal = false) => ({ address, internal, family: "IPv4" }) as never;
+    expect(firstAddress({ lo: [adapter("127.0.0.1", true)], a: [adapter("169.254.1.2")], b: [adapter("192.168.1.50")] })).toBe("192.168.1.50");
+    expect(firstAddress({})).toBe("127.0.0.1");
+    expect(await detectAddress()).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
   });
 
   it("unpacks a zip as well as a tar.gz", async () => {
