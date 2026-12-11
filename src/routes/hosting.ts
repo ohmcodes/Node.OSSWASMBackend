@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptio
 import { audit } from "../audit.js";
 import { now } from "../db.js";
 import { GAME_ID_PATTERN } from "../game.js";
+import { launchArgsProblem, MAX_LAUNCH_ARGS } from "../runner/launch-args.js";
 import { buildFile, liveRunners, type Platform, runnerCanServe } from "../rooms.js";
 import type { GameRef } from "./game-manager.js";
 
@@ -42,10 +43,11 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
 
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "not_found", message: "No such game." });
   const settings = (gameId: string) =>
-    db.prepare("SELECT server_mode, managed_allowed, idle_seconds FROM games WHERE id = ?").get(gameId) as {
+    db.prepare("SELECT server_mode, managed_allowed, idle_seconds, launch_args FROM games WHERE id = ?").get(gameId) as {
       server_mode: string;
       managed_allowed: number;
       idle_seconds: number | null;
+      launch_args: string | null;
     };
   const allowed = (gameId: string) => settings(gameId).managed_allowed === 1;
   const notAllowed = (reply: FastifyReply) =>
@@ -71,7 +73,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
     const rooms = db
       .prepare(
         `SELECT r.id, r.code, r.status, r.error, r.created_at AS createdAt, s.players, s.max_players AS maxPlayers
-         FROM rooms r LEFT JOIN servers s ON s.room_id = r.id WHERE r.game_id = ? ORDER BY r.created_at DESC LIMIT 100`,
+         FROM rooms r LEFT JOIN servers s ON s.room_id = r.id WHERE r.game_id = ? AND r.status != 'stopped' ORDER BY r.created_at DESC LIMIT 100`,
       )
       .all(game.id);
     return {
@@ -83,6 +85,8 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       runnerPlatforms: [...new Set(liveRunners(app).map((r) => r.platform))],
       idleSeconds: row.idle_seconds,
       defaultIdleSeconds: config.roomIdleSeconds,
+      launchArgs: row.launch_args,
+      backendLaunchArgs: config.roomLaunchArgs,
       chunkBytes: CHUNK_BYTES,
       maxBuildBytes: config.maxBuildBytes,
       builds: builds.map((b) => ({ id: b.id, platform: b.platform, size: b.size, status: b.status, createdAt: b.created_at })),
@@ -90,7 +94,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
     };
   });
 
-  app.put<{ Body: { serverMode?: "own" | "managed"; idleSeconds?: number | null } }>(
+  app.put<{ Body: { serverMode?: "own" | "managed"; idleSeconds?: number | null; launchArgs?: string | null } }>(
     `${base}/hosting`,
     {
       ...routeOptions,
@@ -100,14 +104,20 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
           type: "object",
           minProperties: 1,
           additionalProperties: false,
-          properties: { serverMode: { type: "string", enum: ["own", "managed"] }, idleSeconds: { type: ["integer", "null"], minimum: 10, maximum: 86400 } },
+          properties: {
+            serverMode: { type: "string", enum: ["own", "managed"] },
+            idleSeconds: { type: ["integer", "null"], minimum: 10, maximum: 86400 },
+            launchArgs: { type: ["string", "null"], maxLength: MAX_LAUNCH_ARGS },
+          },
         },
       },
     },
     async (request, reply) => {
       const game = resolve(request);
       if (!game) return notFound(reply);
-      const { serverMode, idleSeconds } = request.body;
+      const { serverMode, idleSeconds, launchArgs } = request.body;
+      const problem = launchArgs ? launchArgsProblem(launchArgs) : "";
+      if (problem) return reply.code(400).send({ error: "bad_launch_args", message: problem });
       if (serverMode === "managed" && !allowed(game.id)) return notAllowed(reply);
       if (serverMode) {
         db.prepare("UPDATE games SET server_mode = ? WHERE id = ?").run(serverMode, game.id);
@@ -117,7 +127,12 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
         db.prepare("UPDATE games SET idle_seconds = ? WHERE id = ?").run(idleSeconds, game.id);
         audit(db, actor(request), "game.idle_seconds", game.id, { idleSeconds });
       }
-      return { serverMode: settings(game.id).server_mode, idleSeconds: settings(game.id).idle_seconds };
+      if (launchArgs !== undefined) {
+        db.prepare("UPDATE games SET launch_args = ? WHERE id = ?").run(launchArgs?.trim() || null, game.id);
+        audit(db, actor(request), "game.launch_args", game.id, {});
+      }
+      const row = settings(game.id);
+      return { serverMode: row.server_mode, idleSeconds: row.idle_seconds, launchArgs: row.launch_args };
     },
   );
 

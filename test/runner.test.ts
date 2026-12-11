@@ -5,6 +5,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { findServer, unpack } from "../src/runner/builds.js";
+import { restartRoom, type RoomRow, stopRoom } from "../src/rooms.js";
+import { launchArgsProblem, splitLaunchArgs } from "../src/runner/launch-args.js";
 import { Runner } from "../src/runner/runner.js";
 
 const dirs: string[] = [];
@@ -35,6 +37,14 @@ describe("server runner", () => {
     expect(await findServer(temp(), "linux")).toBeUndefined();
   });
 
+  it("splits launch parameters and refuses the ones the runner sets", () => {
+    expect(splitLaunchArgs('  Map?game=x  -a="b c" -d ')).toEqual(["Map?game=x", "-a=b c", "-d"]);
+    expect(launchArgsProblem("-NoSteam -ExecCmds=\"stat fps\"")).toBe("");
+    expect(launchArgsProblem("-Port=1")).toContain("-Port");
+    expect(launchArgsProblem('"-WasmOssPublicAddress=evil:1"')).toContain("-WasmOssPublicAddress");
+    expect(launchArgsProblem("-a\n-b")).not.toBe("");
+  });
+
   it("unpacks a zip as well as a tar.gz", async () => {
     // A zip with one file, "a.txt" holding "hi" (stored, not compressed).
     const zip = Buffer.from(
@@ -49,7 +59,7 @@ describe("server runner", () => {
   });
 
   it("starts a server for a room and stops it when the room closes", async () => {
-    const app = await buildApp(loadConfig({ JWT_SECRET: "s", SERVER_KEYS: "k", RUNNER_KEY: "rk" }, { databasePath: ":memory:" }));
+    const app = await buildApp(loadConfig({ JWT_SECRET: "s", SERVER_KEYS: "k", RUNNER_KEY: "rk", ROOM_LAUNCH_ARGS: 'Arena -TestName="a b"' }, { databasePath: ":memory:" }));
     const base = await app.listen({ port: 0, host: "127.0.0.1" });
     const messages: string[] = [];
     const runner = new Runner({
@@ -82,6 +92,18 @@ describe("server runner", () => {
 
       await until(async () => (app.roomLogs.read(room.roomId, 0)?.text ?? "").includes("fake server up"));
       expect(app.roomLogs.read(room.roomId, 0)?.text).toContain("WasmOssTicket=***");
+      // The map goes first; a quoted value stays one argument.
+      expect(app.roomLogs.read(room.roomId, 0)?.text).toMatch(/args Arena \| -log .*-TestName=a b/);
+
+      // Stopped, changed and started again before the runner noticed: same code, new parameters.
+      const row = () => app.db.prepare("SELECT * FROM rooms WHERE id = ?").get(room.roomId) as unknown as RoomRow;
+      stopRoom(app.db, room.roomId);
+      app.db.prepare("UPDATE rooms SET launch_args = '-TestName=second' WHERE id = ?").run(room.roomId);
+      expect(restartRoom(app, row())).toBeUndefined();
+      await until(async () => row().status === "ready");
+      expect(row().code).toBe(room.code);
+      await until(async () => (app.roomLogs.read(room.roomId, 0)?.text ?? "").includes("-TestName=second"));
+      messages.length = 0;
 
       await app.inject({ method: "DELETE", url: `/v1/rooms/${room.roomId}`, headers });
       await until(async () => messages.some((m) => m.startsWith("closing room")));

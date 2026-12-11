@@ -69,6 +69,8 @@ export interface Config {
   roomMaxTotal: number;
   /** Close a room this long after its last player left. */
   roomIdleSeconds: number;
+  /** Launch parameters of managed servers when neither the server nor its game has its own. */
+  roomLaunchArgs: string;
   /** Close a room nobody ever joined after this long. */
   roomJoinTimeoutSeconds: number;
   /** Give up on a server that has not registered after this long. */
@@ -168,6 +170,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, overrides: Part
     runnerKey,
     roomMaxTotal: int(env.ROOM_MAX_TOTAL, 10),
     roomIdleSeconds: int(env.ROOM_IDLE_SECONDS, 120),
+    roomLaunchArgs: (env.ROOM_LAUNCH_ARGS ?? "").trim(),
     roomJoinTimeoutSeconds: int(env.ROOM_JOIN_TIMEOUT_SECONDS, 180),
     roomStartTimeoutSeconds: int(env.ROOM_START_TIMEOUT_SECONDS, 180),
     buildsDir: env.BUILDS_DIR || join(databasePath === ":memory:" ? "./data" : dirname(databasePath), "builds"),

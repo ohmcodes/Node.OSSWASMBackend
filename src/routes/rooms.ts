@@ -4,17 +4,18 @@ import { randomToken, requirePlayer, safeEqual, sha256 } from "../auth.js";
 import { now } from "../db.js";
 import {
   buildFile,
-  closeRoom,
   createRoom,
   failRoom,
   issueJoinTicket,
   latestBuild,
+  launchArgs,
   liveRunners,
   normalizeCode,
   type Platform,
   type RoomRow,
   roomsEnabled,
   runnerCanServe,
+  stopRoom,
   sweepRooms,
 } from "../rooms.js";
 
@@ -66,7 +67,7 @@ export default async function roomRoutes(app: FastifyInstance) {
       sweep();
       // One room per player: asking again returns the one they already have.
       const mine = db
-        .prepare("SELECT * FROM rooms WHERE game_id = ? AND created_by = ? AND status != 'failed'")
+        .prepare("SELECT * FROM rooms WHERE game_id = ? AND created_by = ? AND status IN ('starting', 'ready')")
         .get(request.gameId, request.user.sub) as unknown as RoomRow | undefined;
       if (mine) return roomView(mine);
 
@@ -85,7 +86,7 @@ export default async function roomRoutes(app: FastifyInstance) {
 
   const ownRoom = (request: FastifyRequest<{ Params: { id: string } }>) => {
     const room = getRoom(request.params.id);
-    return room && room.game_id === request.gameId && room.created_by === request.user.sub ? room : undefined;
+    return room && room.status !== "stopped" && room.game_id === request.gameId && room.created_by === request.user.sub ? room : undefined;
   };
   const noRoom = (reply: FastifyReply) => reply.code(404).send({ error: "not_found", message: "This game has closed." });
 
@@ -97,7 +98,7 @@ export default async function roomRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>("/v1/rooms/:id", { preHandler: requirePlayer, schema: { params: uuidParams } }, async (request, reply) => {
     const room = ownRoom(request);
     if (!room) return noRoom(reply);
-    closeRoom(db, room.id);
+    stopRoom(db, room.id);
     return reply.code(204).send();
   });
 
@@ -127,7 +128,7 @@ export default async function roomRoutes(app: FastifyInstance) {
         return issueJoinTicket(app, request, server);
       }
       const room = db.prepare("SELECT * FROM rooms WHERE game_id = ? AND code = ?").get(request.gameId, code) as unknown as RoomRow | undefined;
-      if (!room) return badCode();
+      if (!room || room.status === "stopped") return badCode();
       if (room.status === "failed") return reply.code(409).send({ error: "room_failed", message: room.error });
       return reply.code(202).send(roomView(room));
     },
@@ -205,7 +206,7 @@ export default async function roomRoutes(app: FastifyInstance) {
         const room = getRoom(i.roomId);
         if (!room || room.runner_id !== runnerId) continue;
         if (room.status === "starting") failRoom(db, room.id, i.error || "The server stopped while starting.");
-        else if (room.status === "ready") closeRoom(db, room.id);
+        else if (room.status === "ready") stopRoom(db, room.id, i.error);
       }
 
       const running = new Set(instances.filter((i) => i.state === "running").map((i) => i.roomId));
@@ -220,17 +221,18 @@ export default async function roomRoutes(app: FastifyInstance) {
           code: room.code,
           key,
           maxPlayers: room.max_players,
+          args: launchArgs(db, config, room.game_id, room.launch_args),
           build: latestBuild(db, room.game_id, platform) ?? null,
         });
       };
 
-      const mine = db.prepare("SELECT * FROM rooms WHERE runner_id = ? AND status != 'failed'").all(runnerId) as unknown as RoomRow[];
+      const mine = db.prepare("SELECT * FROM rooms WHERE runner_id = ? AND status IN ('starting', 'ready')").all(runnerId) as unknown as RoomRow[];
       let used = 0;
       for (const room of mine) {
         if (running.has(room.id)) keep.push(room.id);
         else if (room.status === "starting") startRoom(room); // the start order was lost: send it again
         else {
-          closeRoom(db, room.id); // the runner restarted and the process is gone
+          stopRoom(db, room.id, "The server runner restarted."); // the process is gone
           continue;
         }
         used++;
@@ -238,6 +240,8 @@ export default async function roomRoutes(app: FastifyInstance) {
       const waiting = db.prepare("SELECT * FROM rooms WHERE runner_id IS NULL AND status = 'starting' ORDER BY created_at").all() as unknown as RoomRow[];
       for (const room of waiting) {
         if (used >= capacity) break;
+        // Started again before the runner stopped the old process: let it do that first (it is not in "keep").
+        if (instances.some((i) => i.roomId === room.id)) continue;
         if (!roomsEnabled(db, config, room.game_id) || !runnerCanServe(db, runner, room.game_id)) continue;
         startRoom(room);
         used++;

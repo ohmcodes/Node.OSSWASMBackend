@@ -3,7 +3,7 @@ const arg = (name) => process.argv.find((a) => a.startsWith(`-${name}=`))?.slice
 
 import { appendFileSync } from "node:fs";
 
-appendFileSync(arg("ABSLOG"), `fake server up\nLogin request: ?Name=x?WasmOssTicket=secret.ticket.value\n`);
+appendFileSync(arg("ABSLOG"), `args ${process.argv.slice(2).join(" | ")}\nfake server up\nLogin request: ?Name=x?WasmOssTicket=secret.ticket.value\n`);
 const base = arg("WasmOssBackendUrl");
 const headers = { "content-type": "application/json", "x-game-id": arg("WasmOssGameId") };
 const response = await fetch(`${base}/v1/servers/register`, {

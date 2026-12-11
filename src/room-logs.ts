@@ -45,6 +45,10 @@ export class RoomLogs {
     return { text: entry.text.slice(Math.max(0, after - entry.base)), next };
   }
 
+  delete(roomId: string): void {
+    this.rooms.delete(roomId);
+  }
+
   gameOf(roomId: string): string | undefined {
     return this.rooms.get(roomId)?.gameId;
   }

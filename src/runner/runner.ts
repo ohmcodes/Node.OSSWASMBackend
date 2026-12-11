@@ -1,8 +1,9 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fetchBuild, findServer, makeExecutable } from "./builds.js";
+import { splitLaunchArgs } from "./launch-args.js";
 
 /**
  * The server runner: starts one dedicated server process per room the backend asks for and stops the ones it no longer
@@ -38,6 +39,8 @@ interface StartOrder {
   code: string;
   key: string;
   maxPlayers: number | null;
+  /** Extra launch parameters chosen for this game or server. */
+  args?: string;
   build: { id: string } | null;
 }
 
@@ -261,19 +264,24 @@ export class Runner {
       const [exe, ...before] = await this.command(order);
       if (instance.stopped || !exe) return;
       const logFile = resolve(options.workDir, "logs", `${order.roomId}.log`);
+      rmSync(logFile, { force: true }); // a server started again must not resend its old log
+      const extra = splitLaunchArgs(order.args ?? "");
       const args = [
         ...before,
+        // Unreal reads the map from the first argument, so anything that is not a switch goes first.
+        ...extra.filter((a) => !a.startsWith("-")),
         "-log",
         "-unattended",
         `-port=${port}`,
         `-WasmOssBackendUrl=${options.serverBackendUrl}`,
         `-WasmOssGameId=${order.gameId}`,
         `-WasmOssPublicAddress=${options.address}:${port}`,
-        `-WasmOssServerName=Game-${order.code}`,
         `-WasmOssInviteCode=${order.code}`,
         "-WasmOssRequireTicket",
         ...(order.maxPlayers ? [`-WasmOssMaxPlayers=${order.maxPlayers}`] : []),
         `-ABSLOG=${logFile}`,
+        ...extra.filter((a) => a.startsWith("-")),
+        `-WasmOssServerName=Game-${order.code}`,
         ...options.extraArgs,
       ];
       // The server gets its one-room key and nothing of the runner's own secrets.

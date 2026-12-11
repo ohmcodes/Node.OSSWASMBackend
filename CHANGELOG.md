@@ -7,6 +7,11 @@
 ## Unreleased
 
 ### Added
+- **Launch parameters for managed servers**: a default per game (portal Hosting tab) or per backend (`ROOM_LAUNCH_ARGS`), and a value per server when starting by hand or after stopping it. The runner's own switches (port, backend URL, Game ID, address, invite code, ticket, log file) cannot be overridden. Needs the new runner image.
+- A stopped server stays listed with its invite code: **Parameters**, **Start** and **Delete** (30 per game are kept). `POST {base}/rooms/:roomId/stop`, `POST .../restart`, `PATCH .../:roomId`.
+
+### Changed
+- `DELETE {base}/rooms/:roomId` now deletes the server; stopping is `POST .../stop`.
 - **Managed servers by hand**: start (optionally kept running when empty) and stop servers from the dashboard (Servers) and the portal (Hosting), with a **live log** window. `GET/POST {base}/rooms`, `DELETE {base}/rooms/:roomId`, `GET {base}/rooms/:roomId/log` for `/v1/admin` and `/v1/dev/games/:id`. The runner sends new log lines with each sync (tickets and keys blanked).
 - Server builds can be uploaded as `.zip` as well as `.tar.gz` (`unzip` added to the runner image).
 - Per game empty-server timeout (portal Hosting tab, `idleSeconds`).

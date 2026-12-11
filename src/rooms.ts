@@ -16,6 +16,8 @@ import { quotasFor } from "./game.js";
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const CODE_LENGTH = 6;
 const CODE_PATTERN = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`);
+/** Stopped rooms kept per game, to be started again with the same code. Older ones are removed. */
+const KEEP_STOPPED = 30;
 /** A failed room stays this long so its creator can read why. */
 const FAILED_KEEP_MS = 5 * 60 * 1000;
 /** A runner that has not synced for this long is considered gone. */
@@ -44,13 +46,15 @@ export interface RoomRow {
   created_by: string;
   public: number;
   max_players: number | null;
-  status: "starting" | "ready" | "failed";
+  status: "starting" | "ready" | "failed" | "stopped";
   runner_id: string | null;
   key_hash: string | null;
   server_id: string | null;
   ever_joined: number;
   /** Started by hand from the dashboard or portal: never closed for being empty. */
   pinned: number;
+  /** This server's own launch parameters; null = the game's default. */
+  launch_args: string | null;
   error: string;
   created_at: number;
   last_active_at: number;
@@ -100,7 +104,18 @@ export function issueJoinTicket(
   };
 }
 
-export function closeRoom(db: Db, roomId: string): void {
+/** Ends the server but keeps the room (code and launch parameters). The runner stops a process whose room is not active. */
+export function stopRoom(db: Db, roomId: string, error = ""): void {
+  db.prepare("DELETE FROM servers WHERE room_id = ?").run(roomId);
+  db.prepare("UPDATE rooms SET status = 'stopped', error = ?, runner_id = NULL, key_hash = NULL, server_id = NULL, last_active_at = ? WHERE id = ?")
+    .run(error.slice(0, 200), now(), roomId);
+  db.prepare(
+    `DELETE FROM rooms WHERE id IN (SELECT id FROM rooms WHERE status = 'stopped' AND game_id = (SELECT game_id FROM rooms WHERE id = ?)
+     ORDER BY last_active_at DESC, rowid DESC LIMIT -1 OFFSET ${KEEP_STOPPED})`,
+  ).run(roomId);
+}
+
+export function deleteRoom(db: Db, roomId: string): void {
   db.prepare("DELETE FROM servers WHERE room_id = ?").run(roomId);
   db.prepare("DELETE FROM rooms WHERE id = ?").run(roomId);
 }
@@ -119,23 +134,23 @@ export function roomHeartbeat(db: Db, roomId: string, players: number): void {
 /** Times out starting rooms and closes empty or dead ones. The runner stops processes whose room is gone. */
 export function sweepRooms(db: Db, config: Config): void {
   const t = now();
-  const rooms = db.prepare("SELECT * FROM rooms").all() as unknown as RoomRow[];
+  const rooms = db.prepare("SELECT * FROM rooms WHERE status != 'stopped'").all() as unknown as RoomRow[];
   for (const room of rooms) {
     if (room.status === "starting") {
       if (t - room.created_at > config.roomStartTimeoutSeconds * 1000) failRoom(db, room.id, "The server did not start in time.");
     } else if (room.status === "failed") {
-      if (t - room.last_active_at > FAILED_KEEP_MS) closeRoom(db, room.id);
+      if (t - room.last_active_at > FAILED_KEEP_MS) stopRoom(db, room.id, room.error);
     } else {
       const server = db.prepare("SELECT players, last_heartbeat FROM servers WHERE room_id = ?").get(room.id) as
         | { players: number; last_heartbeat: number }
         | undefined;
       if (!server || server.last_heartbeat < t - config.serverTtl * 1000) {
-        closeRoom(db, room.id);
+        stopRoom(db, room.id, "The server stopped responding.");
         continue;
       }
       if (room.pinned) continue;
       const limit = room.ever_joined ? idleSeconds(db, config, room.game_id) : config.roomJoinTimeoutSeconds;
-      if (server.players === 0 && t - room.last_active_at > limit * 1000) closeRoom(db, room.id);
+      if (server.players === 0 && t - room.last_active_at > limit * 1000) stopRoom(db, room.id);
     }
   }
 }
@@ -152,35 +167,63 @@ export interface NewRoom {
   public: boolean;
   maxPlayers: number | null;
   pinned: boolean;
+  launchArgs?: string | null;
+}
+
+type Refusal = { status: number; error: string; message: string };
+
+/** The launch parameters a server of this game gets: its own, else the game's default, else ROOM_LAUNCH_ARGS. */
+export function launchArgs(db: Db, config: Config, gameId: string, own: string | null): string {
+  const game = db.prepare("SELECT launch_args FROM games WHERE id = ?").get(gameId) as { launch_args: string | null } | undefined;
+  return own ?? game?.launch_args ?? config.roomLaunchArgs;
 }
 
 /** Queues a room for a runner, or says why none can be started right now. */
-export function createRoom(app: FastifyInstance, options: NewRoom): { room: RoomRow } | { status: number; error: string; message: string } {
-  const { db, config } = app;
-  if (!roomsEnabled(db, config, options.gameId)) {
-    return { status: 403, error: "rooms_disabled", message: "This game does not use managed servers." };
-  }
-  const active = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE status != 'failed'").get() as { n: number }).n;
-  if (active >= config.roomMaxTotal) return { status: 503, error: "no_capacity", message: "All game servers are busy. Try again shortly." };
-  const quotas = quotasFor(app, options.gameId);
-  if (quotas) {
-    const starting = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE game_id = ? AND status = 'starting'").get(options.gameId) as { n: number }).n;
-    if (countServers(db, options.gameId) + starting >= quotas.maxServers) {
-      return { status: 429, error: "quota_exceeded", message: "This game has reached its server limit." };
-    }
-  }
-  if (!liveRunners(app).some((r) => runnerCanServe(db, r, options.gameId))) {
-    return { status: 503, error: "no_runner", message: "No server host is available for this game right now." };
-  }
+export function createRoom(app: FastifyInstance, options: NewRoom): { room: RoomRow } | Refusal {
+  const { db } = app;
+  const refused = cannotStart(app, options.gameId);
+  if (refused) return refused;
   const id = randomUUID();
   const t = now();
-  db.prepare("INSERT INTO rooms (id, game_id, code, created_by, public, max_players, pinned, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+  db.prepare("INSERT INTO rooms (id, game_id, code, created_by, public, max_players, pinned, launch_args, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
     id, options.gameId, newInviteCode(db, options.gameId), options.createdBy,
-    options.public ? 1 : 0, options.maxPlayers, options.pinned ? 1 : 0, t, t,
+    options.public ? 1 : 0, options.maxPlayers, options.pinned ? 1 : 0, options.launchArgs ?? null, t, t,
   );
   const room = db.prepare("SELECT * FROM rooms WHERE id = ?").get(id) as unknown as RoomRow;
   app.roomLogs.open(id, room.game_id, room.code);
   return { room };
+}
+
+/** Queues a stopped or failed room again: same invite code and launch parameters. */
+export function restartRoom(app: FastifyInstance, room: RoomRow): Refusal | undefined {
+  const refused = cannotStart(app, room.game_id);
+  if (refused) return refused;
+  const t = now();
+  // created_at is the start time: the start timeout counts from it.
+  app.db.prepare("UPDATE rooms SET status = 'starting', error = '', ever_joined = 0, runner_id = NULL, key_hash = NULL, created_at = ?, last_active_at = ? WHERE id = ?")
+    .run(t, t, room.id);
+  app.roomLogs.append(room.id, room.game_id, room.code, "--- started again ---\n");
+  return undefined;
+}
+
+function cannotStart(app: FastifyInstance, gameId: string): Refusal | undefined {
+  const { db, config } = app;
+  if (!roomsEnabled(db, config, gameId)) {
+    return { status: 403, error: "rooms_disabled", message: "This game does not use managed servers." };
+  }
+  const active = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE status IN ('starting', 'ready')").get() as { n: number }).n;
+  if (active >= config.roomMaxTotal) return { status: 503, error: "no_capacity", message: "All game servers are busy. Try again shortly." };
+  const quotas = quotasFor(app, gameId);
+  if (quotas) {
+    const starting = (db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE game_id = ? AND status = 'starting'").get(gameId) as { n: number }).n;
+    if (countServers(db, gameId) + starting >= quotas.maxServers) {
+      return { status: 429, error: "quota_exceeded", message: "This game has reached its server limit." };
+    }
+  }
+  if (!liveRunners(app).some((r) => runnerCanServe(db, r, gameId))) {
+    return { status: 503, error: "no_runner", message: "No server host is available for this game right now." };
+  }
+  return undefined;
 }
 
 /** May players of this game create rooms? Hosted: the developer chose "managed" and the operator allowed it. */

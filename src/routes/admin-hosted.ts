@@ -8,7 +8,7 @@ import { now } from "../db.js";
 import { GAME_ID_PATTERN } from "../game.js";
 import { type PageQuery, type PageSpec, likePattern, pagingProps, resolvePage } from "../paging.js";
 import { effectiveQuotas, QUOTA_KEYS } from "../quotas.js";
-import { closeRoom, removeGameBuildFiles } from "../rooms.js";
+import { removeGameBuildFiles, stopRoom } from "../rooms.js";
 import { type GameRef, registerGameManager } from "./game-manager.js";
 
 /**
@@ -300,7 +300,7 @@ export function registerHostedAdmin(app: FastifyInstance, { requireAdmin, apiCon
         .run(allowed ? 1 : 0, allowed ? 1 : 0, request.params.id);
       if (Number(res.changes) === 0) return reply.code(404).send({ error: "not_found" });
       if (!allowed) {
-        for (const room of db.prepare("SELECT id FROM rooms WHERE game_id = ?").all(request.params.id) as { id: string }[]) closeRoom(db, room.id);
+        for (const room of db.prepare("SELECT id FROM rooms WHERE game_id = ?").all(request.params.id) as { id: string }[]) stopRoom(db, room.id);
       }
       audit(db, "admin", "game.managed_servers", request.params.id, { allowed });
       return { id: request.params.id, managedAllowed: allowed };

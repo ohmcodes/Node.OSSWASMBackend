@@ -76,17 +76,33 @@ Wine is not a supported way to run a Windows server; use a Linux build.
 | Who | Where |
 |---|---|
 | Operator (any game) | `/admin/` > **Servers** > *Managed servers* |
-| Developer (own game) | `/portal/` > your game > **Hosting** > *Running games* |
+| Developer (own game) | `/portal/` > your game > **Hosting** > *Game servers* |
 
 - **Start server** needs no game client. It shows in the server list (untick for code only) and, with *Keep running when
   empty* ticked, stays up until you press **Stop** (click twice). Players join it from the list or with its code.
 - **Log** shows the server's output live (a few seconds behind). Join tickets and keys are blanked. The backend keeps
-  the last 256 KB per server in memory, also after the server stopped; the full file is on the runner in `logs/`.
+  the last 256 KB per server in memory, also after the server stopped; the runner keeps the file of the latest run in `logs/`.
 - Logs exist only for servers the runner starts. A server you run yourself (`run-server.ps1`) logs where you run it.
-- A kept-running server is not restarted after a crash or a runner restart.
+- A stopped server (by you, because it was empty, or after a crash) stays in the list with its invite code:
+  **Parameters** changes it, **Start** runs it again with the same code, **Delete** removes it. The newest 30 per game
+  are kept. It is never restarted by itself.
 
 How long a **player-created** server may stay empty: `ROOM_IDLE_SECONDS` (default 120), or per game in the portal's
 Hosting tab. `ROOM_JOIN_TIMEOUT_SECONDS` covers one that nobody ever joined.
+
+## Launch parameters
+
+Extra command line for the game server, for example `/Game/Maps/Arena -ExecCmds="stat fps"`. The first value found wins:
+
+1. The server's own (*Start server* form, or **Parameters** on a stopped one).
+2. The game's default: portal > Hosting > *Default launch parameters*. Also used for servers players create.
+3. `ROOM_LAUNCH_ARGS` on the backend (the only default in self-host mode).
+
+An own value **replaces** the default, it is not added to it. Double quotes keep spaces inside one value. Anything not
+starting with `-` (a map) is placed first, where Unreal expects it. `-port`, `-ABSLOG`, `-WasmOssBackendUrl`,
+`-WasmOssGameId`, `-WasmOssPublicAddress`, `-WasmOssInviteCode` and `-WasmOssRequireTicket` belong to the runner and are
+refused. `RUNNER_SERVER_ARGS` on the runner is still added to every server. Do not put passwords here: the server's
+log, which developers can read, usually prints its command line.
 
 ## PC and editor players on a Docker runner
 

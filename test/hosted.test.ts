@@ -841,6 +841,42 @@ describe("managed servers", () => {
     expect((await call("GET", `${base}/hosting`, { token: dev.token })).body).toMatchObject({ serverMode: "own", rooms: [] });
   });
 
+  it("keeps a stopped server to change its parameters, start it again or delete it", async () => {
+    const dev = await setup();
+    const base = `/v1/dev/games/${dev.game}`;
+    await allow(dev.game, true);
+    const dTok = { token: dev.token };
+    await call("PUT", `${base}/hosting`, { ...dTok, payload: { serverMode: "managed" } });
+    expect((await call("PUT", `${base}/hosting`, { ...dTok, payload: { launchArgs: "-port=1" } })).body.error).toBe("bad_launch_args");
+    expect((await call("PUT", `${base}/hosting`, { ...dTok, payload: { launchArgs: "-Default" } })).status).toBe(200);
+    const local = { localGames: [dev.game] };
+    await sync(local);
+
+    // A player's server gets the game's default.
+    const player = await guest(dev.game);
+    const made = await call("POST", "/v1/rooms", { game: dev.game, token: player.token, payload: {} });
+    expect((await sync(local)).body.start[0].args).toBe("-Default");
+    const url = `${base}/rooms/${made.body.roomId}`;
+    expect((await call("PATCH", url, { ...dTok, payload: { launchArgs: "-Mine" } })).body.error).toBe("still_running");
+
+    expect((await call("POST", `${url}/stop`, dTok)).status).toBe(200);
+    expect((await call("POST", "/v1/join-code", { game: dev.game, token: player.token, payload: { code: made.body.code } })).body.error).toBe("bad_code");
+    expect((await call("PATCH", url, { ...dTok, payload: { launchArgs: "-Mine" } })).status).toBe(200);
+    expect((await call("GET", `${base}/rooms`, dTok)).body.rooms[0]).toMatchObject({ status: "stopped", code: made.body.code, launchArgs: "-Mine" });
+    expect((await call("POST", `${url}/restart`, dTok)).body.code).toBe(made.body.code);
+    expect((await sync(local)).body.start[0]).toMatchObject({ roomId: made.body.roomId, code: made.body.code, args: "-Mine" });
+
+    const other = await setup("other@example.com");
+    expect((await call("DELETE", url, { token: other.token })).status).toBe(404);
+    expect((await call("DELETE", url, dTok)).status).toBe(200);
+    expect((await call("GET", `${base}/rooms`, dTok)).body.rooms).toEqual([]);
+
+    // Started by hand with its own parameters.
+    const byHand = await call("POST", `${base}/rooms`, { ...dTok, payload: { launchArgs: "-Hand" } });
+    expect(byHand.status).toBe(201);
+    expect((await sync(local)).body.start[0].args).toBe("-Hand");
+  });
+
   it("rejects a file that is not a .tar.gz", async () => {
     const dev = await setup();
     await allow(dev.game, true);

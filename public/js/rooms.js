@@ -1,4 +1,4 @@
-/* Managed game servers: list, start, stop and live log. Shared by the operator dashboard and the developer portal.
+/* Managed game servers: list, start, stop, change, start again, delete and live log. Shared by the operator dashboard and the developer portal.
    Every value from the API goes in as text. */
 (function () {
   "use strict";
@@ -15,6 +15,8 @@
     for (var i = 2; i < arguments.length; i++) if (arguments[i]) el.append(arguments[i]);
     return el;
   }
+  /* The dashboard reports every successful POST as 201. */
+  function fine(res) { return res.status >= 200 && res.status < 300; }
   function copy(text) { if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {}); }
 
   /** The log window: one per page, polls every 1.5 s while open. */
@@ -58,6 +60,45 @@
     })();
   }
 
+  /** Launch parameters of a stopped server: one window per page. */
+  var editor = null;
+  function openEditor(call, base, room, done) {
+    if (!editor) {
+      var title = h("b"), state = h("p", { "class": "muted small", role: "status" });
+      var args = h("input", { type: "text", maxlength: "1000", "aria-label": "Launch parameters", spellcheck: "false" });
+      var keep = h("input", { type: "checkbox" });
+      var dlg = h("dialog", { "class": "confirm", "aria-label": "Launch parameters" },
+        title,
+        h("label", { "class": "field" }, h("span", { text: "Launch parameters (empty = the default)" }), args),
+        h("label", { "class": "check" }, keep, "Keep running when empty"),
+        state,
+        h("div", { "class": "row end" },
+          h("button", { "class": "btn sm", type: "button", text: "Cancel", onclick: function () { dlg.close(); } }),
+          h("button", { "class": "btn sm", type: "button", text: "Save", onclick: function () { editor.save(false); } }),
+          h("button", { "class": "btn sm primary", type: "button", text: "Save and start", onclick: function () { editor.save(true); } })));
+      document.body.appendChild(dlg);
+      editor = { dlg: dlg, title: title, state: state, args: args, keep: keep };
+    }
+    var url = base + "/rooms/" + encodeURIComponent(room.id);
+    editor.title.textContent = "Server " + room.code;
+    editor.state.textContent = "";
+    editor.args.value = room.launchArgs || "";
+    editor.args.placeholder = room.launchArgs ? "" : room.effectiveArgs || "no default set";
+    editor.keep.checked = !!room.keepRunning;
+    editor.save = function (start) {
+      function failed(res) { editor.state.textContent = (res.data && res.data.message) || "Could not save"; }
+      call("PATCH", url, { launchArgs: editor.args.value.trim() || null, keepRunning: editor.keep.checked }).then(function (res) {
+        if (!fine(res)) { failed(res); return; }
+        if (!start) { editor.dlg.close(); done("Saved. Press Start to run " + room.code + " again."); return; }
+        call("POST", url + "/restart").then(function (r) {
+          if (!fine(r)) { failed(r); return; }
+          editor.dlg.close(); done("Starting server " + room.code + "...");
+        });
+      });
+    };
+    editor.dlg.showModal();
+  }
+
   /** options: call(method, path, body) -> Promise<{status, data}>, base, askGame (operator picks the game). */
   function panel(options) {
     var call = options.call, base = options.base;
@@ -67,10 +108,12 @@
     var players = h("input", { type: "number", min: "1", max: "100", placeholder: "server default", "aria-label": "Max players" });
     var isPublic = h("input", { type: "checkbox", checked: true });
     var keep = h("input", { type: "checkbox", checked: true });
+    var params = h("input", { type: "text", maxlength: "1000", placeholder: "no default set", "aria-label": "Launch parameters", spellcheck: "false" });
     var start = h("button", { "class": "btn primary", type: "submit", text: "Start server" });
     var form = h("form", { "class": "roomform" },
       options.askGame ? h("label", { "class": "field" }, h("span", { text: "Game" }), game) : null,
       h("label", { "class": "field" }, h("span", { text: "Max players" }), players),
+      h("label", { "class": "field wide" }, h("span", { text: "Launch parameters (empty = the default)" }), params),
       h("label", { "class": "check" }, isPublic, "In the server list"),
       h("label", { "class": "check" }, keep, "Keep running when empty"),
       start);
@@ -89,31 +132,44 @@
     }
 
     function note(text) { msg.textContent = text || ""; }
-    function stop(room) {
-      if (arming !== room.id) { arming = room.id; draw(last); return; }
-      arming = "";
-      call("DELETE", base + "/rooms/" + encodeURIComponent(room.id)).then(function (res) {
-        if (res.status !== 200) note((res.data && res.data.message) || "Could not stop it");
+    function act(method, room, suffix, failure) {
+      call(method, base + "/rooms/" + encodeURIComponent(room.id) + suffix).then(function (res) {
+        note(fine(res) ? "" : (res.data && res.data.message) || failure);
         load();
       });
     }
+    /** A button that has to be clicked twice. */
+    function twice(room, name, label, run) {
+      var key = name + room.id;
+      return h("button", { "class": "btn sm danger", type: "button", text: arming === key ? "Click again to " + name : label, onclick: function () {
+        if (arming !== key) { arming = key; draw(last); return; }
+        arming = "";
+        run();
+      } });
+    }
+    function button(text, onclick) { return h("button", { "class": "btn sm", type: "button", text: text, onclick: onclick }); }
     function draw(rooms) {
       last = rooms;
       list.textContent = "";
-      if (!rooms.length) list.append(h("p", { "class": "muted small", text: "No managed servers running." }));
+      if (!rooms.length) list.append(h("p", { "class": "muted small", text: "No managed servers yet." }));
       rooms.forEach(function (r) {
+        var off = r.status === "stopped" || r.status === "failed";
         var details = [r.status + (r.error ? ": " + r.error : "")];
         if (r.players !== null && r.players !== undefined) details.push(r.players + " / " + r.maxPlayers + " players");
         if (r.startedBy) details.push("started by " + r.startedBy);
         if (r.keepRunning) details.push("kept running");
         if (options.askGame) details.push(r.gameId);
+        if (r.effectiveArgs) details.push((r.launchArgs ? "parameters: " : "default parameters: ") + r.effectiveArgs);
         list.append(h("div", { "class": "roomrow" },
           h("code", { text: r.code }),
           h("span", { "class": "muted small", text: details.join(" · ") }),
           h("div", { "class": "row end" },
-            h("button", { "class": "btn sm", type: "button", text: "Copy code", onclick: function () { copy(r.code); note("Code " + r.code + " copied."); } }),
-            h("button", { "class": "btn sm", type: "button", text: "Log", onclick: function () { openLog(call, base, r); } }),
-            r.status === "closed" ? null : h("button", { "class": "btn sm danger", type: "button", text: arming === r.id ? "Click again to stop" : "Stop", onclick: function () { stop(r); } }))));
+            button("Copy code", function () { copy(r.code); note("Code " + r.code + " copied."); }),
+            button("Log", function () { openLog(call, base, r); }),
+            off ? button("Parameters", function () { openEditor(call, base, r, function (text) { note(text); load(); }); }) : null,
+            off ? button("Start", function () { act("POST", r, "/restart", "Could not start it"); }) : null,
+            off ? twice(r, "delete", "Delete", function () { act("DELETE", r, "", "Could not delete it"); })
+              : twice(r, "stop", "Stop", function () { act("POST", r, "/stop", "Could not stop it"); }))));
       });
     }
     function load() {
@@ -126,6 +182,7 @@
         else if (!d.enabled) note("Choose Managed servers as the server mode to start servers here.");
         else if (!d.runnerOnline) note("No server runner is online.");
         else if (/^(Managed servers are off|Choose Managed|No server runner)/.test(msg.textContent)) note("");
+        params.placeholder = options.askGame && d.games ? "the game's default" : d.defaultLaunchArgs || "no default set";
         draw(d.rooms);
       });
     }
@@ -134,6 +191,7 @@
       var body = { public: isPublic.checked, keepRunning: keep.checked };
       if (options.askGame) body.gameId = game.value.trim() || "default";
       if (players.value) body.maxPlayers = Number(players.value);
+      if (params.value.trim()) body.launchArgs = params.value.trim();
       call("POST", base + "/rooms", body).then(function (res) {
         note(res.status === 201 ? "Starting server " + res.data.code + "..." : (res.data && res.data.message) || "Could not start a server");
         load();

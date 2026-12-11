@@ -13,7 +13,7 @@ import { splitKey } from "../config.js";
 import { countServers } from "../data.js";
 import { now } from "../db.js";
 import { quotasFor, sameGame } from "../game.js";
-import { closeRoom, issueJoinTicket, newInviteCode, type RoomRow, roomHeartbeat } from "../rooms.js";
+import { issueJoinTicket, newInviteCode, type RoomRow, roomHeartbeat, stopRoom } from "../rooms.js";
 import { lookupKey, serverKeyOk, touchKey } from "../secrets.js";
 
 interface ServerRow {
@@ -266,7 +266,7 @@ export default async function serverRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const row = getServer.get(request.params.id) as unknown as ServerRow;
       deleteServer.run(request.params.id);
-      if (row.room_id) closeRoom(db, row.room_id); // a managed server that shuts down ends its room
+      if (row.room_id) stopRoom(db, row.room_id); // a managed server that shuts down ends its room
       request.log.info({ serverId: request.params.id }, "server unregistered");
       return reply.code(204).send();
     },

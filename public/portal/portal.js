@@ -1017,6 +1017,13 @@
       var rooms = OSSRooms.panel({ base: base, call: api });
       var idle = h("input", { id: "host-idle", type: "number", min: "10", max: "86400", step: "10" });
       var chunkBytes = 50 * 1024 * 1024, uploading = false;
+      var launch = h("input", { id: "host-args", type: "text", maxlength: "1000", spellcheck: "false", placeholder: "none" });
+      launch.addEventListener("change", function () {
+        api("PUT", base + "/hosting", { launchArgs: launch.value.trim() || null }).then(function (res) {
+          if (res.status === 200) { toast("Saved"); showMsg(msg, ""); } else showMsg(msg, errText(res, "Could not save"));
+          load();
+        });
+      });
 
       var form = h("form", { "class": "keyform", novalidate: true },
         h("div", { "class": "fld" }, h("label", { "for": "host-platform", text: "Runner's operating system" }), platform),
@@ -1095,16 +1102,19 @@
           if (!platformPicked && d.runnerPlatforms.length) platform.value = d.runnerPlatforms[0];
           if (document.activeElement !== idle) idle.value = d.idleSeconds === null ? "" : d.idleSeconds;
           idle.placeholder = String(d.defaultIdleSeconds);
+          if (document.activeElement !== launch) launch.value = d.launchArgs || "";
+          launch.placeholder = d.backendLaunchArgs || "none";
           rooms.load();
         });
       }
       var bar = liveStart(load);
       return [bar, msg,
         h("div", { "class": "card" }, h("h3", null, icon("server"), "Server mode"), h("div", { "class": "fld" }, h("label", { "for": "host-mode", text: "How this game gets servers" }), mode), info,
-          h("div", { "class": "fld" }, h("label", { "for": "host-idle", text: "Close a player's server after it has been empty for (seconds)" }), idle)),
+          h("div", { "class": "fld" }, h("label", { "for": "host-idle", text: "Close a player's server after it has been empty for (seconds)" }), idle),
+          h("div", { "class": "fld" }, h("label", { "for": "host-args", text: "Default launch parameters (every server of this game, also those players create)" }), launch)),
         h("div", { "class": "card" }, h("h3", null, icon("plus"), "Server build"),
           h("p", { "class": "muted small", text: "Zip the packaged server folder (or tar -czf server.tar.gz -C <folder> .). The runner runs it, not the backend: a Docker runner needs a Linux server build, a runner on a Windows PC needs a Windows one." }), form, progress, builds),
-        h("div", { "class": "card" }, h("h3", null, icon("game"), "Running games"), rooms.el)];
+        h("div", { "class": "card" }, h("h3", null, icon("game"), "Game servers"), rooms.el)];
     }
 
     // ---- Keys ----
