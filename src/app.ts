@@ -14,6 +14,7 @@ import adminRoutes from "./routes/admin.js";
 import portalRoutes from "./routes/portal.js";
 import relayPlugin, { createRelayState } from "./relay.js";
 import itchRoutes from "./routes/itch.js";
+import leaderboardPageRoutes from "./routes/leaderboard-page.js";
 import leaderboardRoutes from "./routes/leaderboards.js";
 import saveRoutes from "./routes/saves.js";
 import roomRoutes from "./routes/rooms.js";
@@ -97,6 +98,7 @@ export async function buildApp(config: Config, options: FastifyServerOptions = {
   await app.register(adminRoutes);
   await app.register(portalRoutes);
   await app.register(leaderboardRoutes);
+  await app.register(leaderboardPageRoutes);
   await app.register(achievementRoutes);
   await app.register(saveRoutes);
   if (config.landingEnabled) await app.register(siteRoutes); // registered last: the website never shadows an API route

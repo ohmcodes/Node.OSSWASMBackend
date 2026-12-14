@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="cyan">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leaderboard</title>
+  <link rel="icon" href="/admin/favicon.svg" type="image/svg+xml">
+  <script src="/admin/js/theme.js"></script>
+  <link rel="stylesheet" href="/admin/css/dashboard.css">
+  <link rel="stylesheet" href="/leaderboards/assets/page.css">
+</head>
+<body>
+  <main class="lb">
+    <h1 id="title">Leaderboard</h1>
+    <form id="filters" class="lb-filters">
+      <select id="board" aria-label="Board" hidden></select>
+      <input id="search" type="search" maxlength="32" placeholder="Find a player by name" aria-label="Find a player by name">
+      <button class="btn" type="submit">Search</button>
+    </form>
+    <p id="you" class="card lb-you" hidden></p>
+    <p id="message" class="muted" role="status">Loading...</p>
+    <div class="card lb-table" hidden id="box">
+      <table>
+        <thead><tr><th>Rank</th><th>Player</th><th class="num">Score</th><th class="date">Date</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="lb-pager">
+      <button class="btn" id="prev" type="button" disabled>Previous</button>
+      <span class="muted small" id="range"></span>
+      <button class="btn" id="next" type="button" disabled>Next</button>
+    </div>
+  </main>
+  <script src="/leaderboards/assets/page.js"></script>
+</body>
+</html>

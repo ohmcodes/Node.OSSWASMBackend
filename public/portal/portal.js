@@ -859,7 +859,21 @@
           o.leaderboards.top.forEach(function (b) { topBox.appendChild(h("div", { "class": "u-top" }, h("span", { text: b.board }), h("b", { text: num(b.entries) + " entries" }))); });
         });
       });
-      return [bar, msg, grid, lower];
+      var pageOn = h("input", { type: "checkbox", id: "lb-page" });
+      var pageLink = h("a", { target: "_blank", rel: "noopener" });
+      var pageText = h("p", { "class": "muted small" });
+      function drawPage(res) {
+        if (res.status !== 200) { showMsg(msg, errText(res, "Could not load the leaderboard page setting")); return; }
+        pageOn.checked = res.data.enabled;
+        pageLink.href = pageLink.textContent = res.data.url;
+        pageText.textContent = res.data.enabled ? "Anyone with this link sees player names and scores:" : "Off: players cannot open the page.";
+        pageLink.hidden = !res.data.enabled;
+      }
+      pageOn.addEventListener("change", function () { api("PUT", base + "/leaderboard-page", { enabled: pageOn.checked }).then(drawPage); });
+      api("GET", base + "/leaderboard-page").then(drawPage);
+      var pageCard = h("div", { "class": "card" }, h("h3", null, icon("list"), "Public leaderboard page"),
+        h("label", { "class": "check" }, pageOn, " Let players view the leaderboards on the web"), pageText, pageLink);
+      return [bar, msg, grid, lower, pageCard];
     }
 
     // ---- Players ----
@@ -1031,7 +1045,7 @@
 
       var form = h("form", { "class": "keyform", novalidate: true },
         h("div", { "class": "fld" }, h("label", { "for": "host-platform", text: "Runner's operating system" }), platform),
-        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.zip or .tar.gz)" }), file),
+        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.zip or .tar.gz, replaces the current one)" }), file),
         h("div", { "class": "fld" }, h("label", { "for": "host-build-args", text: "Additional launch parameters for this build (optional)" }), buildArgs), send);
 
       idle.addEventListener("change", function () {

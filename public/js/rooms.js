@@ -26,14 +26,18 @@
       var title = h("b"), state = h("span", { "class": "muted small", role: "status" });
       var follow = h("input", { type: "checkbox", checked: true });
       var pre = h("pre", { "class": "logview", tabindex: "0" });
+      var clearBtn = h("button", { "class": "btn sm danger", type: "button", text: "Clear", onclick: function () { viewer.clear(); } });
       var dlg = h("dialog", { "class": "confirm logdlg", "aria-label": "Server log" },
         h("div", { "class": "row between" }, title, h("button", { "class": "btn sm", type: "button", text: "Close", onclick: function () { dlg.close(); } })),
         pre,
         h("div", { "class": "row between" }, h("label", { "class": "check" }, follow, "Follow new lines"), state,
-          h("button", { "class": "btn sm", type: "button", text: "Copy all", onclick: function () { copy(pre.textContent); } })));
+          h("div", { "class": "row end" },
+            h("button", { "class": "btn sm", type: "button", text: "Copy all", onclick: function () { copy(pre.textContent); } }),
+            h("button", { "class": "btn sm", type: "button", text: "Download", onclick: function () { viewer.download(); } }),
+            clearBtn)));
       dlg.addEventListener("close", function () { clearTimeout(viewer.timer); viewer.open = null; });
       document.body.appendChild(dlg);
-      viewer = { dlg: dlg, title: title, state: state, follow: follow, pre: pre, open: null, timer: 0 };
+      viewer = { dlg: dlg, title: title, state: state, follow: follow, pre: pre, clearBtn: clearBtn, open: null, timer: 0 };
     }
     clearTimeout(viewer.timer);
     var session = viewer.open = { next: 0 };
@@ -41,10 +45,33 @@
     viewer.state.textContent = "Loading...";
     viewer.pre.textContent = "";
     viewer.follow.checked = true;
+    var url = base + "/rooms/" + encodeURIComponent(room.id) + "/log";
+    var armed = false;
+    viewer.clearBtn.textContent = "Clear";
+    viewer.download = function () {
+      // Everything the backend holds, not only the lines still on screen.
+      call("GET", url + "?after=0").then(function (res) {
+        if (res.status !== 200) { viewer.state.textContent = (res.data && res.data.message) || "Could not read the log"; return; }
+        var link = h("a", { href: URL.createObjectURL(new Blob([res.data.text], { type: "text/plain" })), download: "server-" + room.code + ".log" });
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+      });
+    };
+    viewer.clear = function () {
+      if (!armed) { armed = true; viewer.clearBtn.textContent = "Click again to clear"; return; }
+      armed = false;
+      viewer.clearBtn.textContent = "Clear";
+      call("DELETE", url).then(function (res) {
+        if (fine(res)) viewer.pre.textContent = "";
+        else viewer.state.textContent = (res.data && res.data.message) || "Could not clear the log";
+      });
+    };
     viewer.dlg.showModal();
     (function poll() {
       if (viewer.open !== session) return;
-      call("GET", base + "/rooms/" + encodeURIComponent(room.id) + "/log?after=" + session.next).then(function (res) {
+      call("GET", url + "?after=" + session.next).then(function (res) {
         if (viewer.open !== session) return;
         if (res.status !== 200) { viewer.state.textContent = (res.data && res.data.message) || "Could not read the log"; return; }
         if (res.data.next < session.next) viewer.pre.textContent = ""; // the backend restarted

@@ -6,6 +6,17 @@
 
 ## Unreleased
 
+### Added
+- **Public leaderboard page** at `/leaderboards/<gameId>`: boards, name search, a player's own rank (`?player=`). Hosted
+  mode: the developer switches it on in the portal (Overview).
+- **Server log: Download and Clear** in the log window (dashboard and portal). `DELETE {base}/rooms/:roomId/log`.
+- **Account linking**: a guest can link itch.io and keep its player id and progress (`{"link": true}` on
+  `/v1/auth/itch/start`), merge into an itch account that already has progress (`"merge": true`), and unlink again
+  (`DELETE /v1/me/identities/itch`). `GET /v1/me` lists `linked`. No game plugin nodes for it yet.
+
+### Changed (builds)
+- **One server build per game.** A new upload replaces the previous one, whatever its platform.
+
 ### Fixed
 - **Web players timed out joining managed servers** (`ConnectionTimeout`) on a host-networking runner: the server answered from the Docker bridge address and the relay dropped it. The runner now starts servers with `-multihome=<its address>`. Needs the new runner image. `-multihome`, `-WasmOssBuildKey` and `-WasmOssServerKey` can no longer be set by hand.
 

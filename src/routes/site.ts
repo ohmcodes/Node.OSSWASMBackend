@@ -17,7 +17,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 export const SITE_DIR = resolve(fileURLToPath(new URL("../../website/dist/", import.meta.url)));
 
 /** Top-level paths owned by the API, the dashboard, the portal and the relay. The site never answers these. */
-const RESERVED = /^\/(v1|admin|portal|g|udp|health)(\/|$)/;
+const RESERVED = /^\/(v1|admin|portal|leaderboards|public|g|udp|health)(\/|$)/;
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

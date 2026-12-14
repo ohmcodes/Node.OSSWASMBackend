@@ -45,6 +45,14 @@ export class RoomLogs {
     return { text: entry.text.slice(Math.max(0, after - entry.base)), next };
   }
 
+  /** Drops the stored text. Positions keep counting, so open viewers only get what arrives afterwards. */
+  clear(roomId: string): void {
+    const entry = this.rooms.get(roomId);
+    if (!entry) return;
+    entry.base += entry.text.length;
+    entry.text = "";
+  }
+
   delete(roomId: string): void {
     this.rooms.delete(roomId);
   }

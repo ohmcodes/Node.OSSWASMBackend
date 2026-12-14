@@ -1,0 +1,14 @@
+/* Public leaderboard page. Colours come from the tokens in dashboard.css. */
+.lb { max-width: 720px; margin: 0 auto; padding: 24px 16px; }
+.lb h1 { margin: 0 0 16px; overflow-wrap: anywhere; }
+.lb-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.lb-filters input { flex: 1; min-width: 180px; height: 36px; padding: 0 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; }
+.lb-you { margin: 0 0 12px; border-color: var(--accent); }
+.lb-table { padding: 4px 12px; overflow-x: auto; }
+.lb table { width: 100%; border-collapse: collapse; }
+.lb th, .lb td { padding: 10px 8px; text-align: left; border-bottom: 1px solid var(--border); }
+.lb tbody tr:last-child td { border-bottom: 0; }
+.lb .num { text-align: right; font-variant-numeric: tabular-nums; }
+.lb tr.you td { color: var(--accent); font-weight: 700; }
+.lb-pager { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+@media (max-width: 480px) { .lb .date { display: none; } }

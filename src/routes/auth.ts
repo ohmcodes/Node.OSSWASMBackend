@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { requirePlayer, safeEqual, sha256 } from "../auth.js";
-import { countPlayers } from "../data.js";
+import { countPlayers, linkedProviders } from "../data.js";
 import { now } from "../db.js";
 import { quotasFor } from "../game.js";
 import { randomGuestName, sanitizeDisplayName } from "../names.js";
@@ -101,8 +101,43 @@ export default async function authRoutes(app: FastifyInstance) {
   app.get("/v1/me", { preHandler: requirePlayer }, async (request, reply) => {
     const row = findById.get(request.gameId, request.user.sub) as PlayerRow | undefined;
     if (!row) return reply.code(404).send({ error: "not_found" });
-    return { id: row.id, displayName: row.display_name, createdAt: row.created_at };
+    return { id: row.id, displayName: row.display_name, createdAt: row.created_at, linked: linkedProviders(db, request.gameId, row.id) };
   });
+
+  /**
+   * Unlinks an external login. The player keeps the id and all progress and is a guest again. A player who only ever
+   * used the provider has no device yet: send this install's deviceId so guest login can find the account.
+   */
+  app.delete<{ Params: { provider: string }; Body: { deviceId?: string } | null }>(
+    "/v1/me/identities/:provider",
+    {
+      preHandler: requirePlayer,
+      schema: {
+        params: { type: "object", properties: { provider: { type: "string", maxLength: 32 } } },
+        body: { type: ["object", "null"], properties: { deviceId: { type: "string", minLength: 16, maxLength: 128 } } },
+      },
+    },
+    async (request, reply) => {
+      const { gameId } = request;
+      const id = request.user.sub;
+      const { provider } = request.params;
+      if (!linkedProviders(db, gameId, id).includes(provider)) {
+        return reply.code(404).send({ error: "not_linked", message: "This account is not linked." });
+      }
+      const row = db.prepare("SELECT device_hash FROM players WHERE game_id = ? AND id = ?").get(gameId, id) as { device_hash: string | null };
+      if (!row.device_hash) {
+        const deviceId = request.body?.deviceId;
+        if (!deviceId) return reply.code(400).send({ error: "device_required", message: "Send deviceId so this account can still be opened as a guest." });
+        const deviceHash = sha256(deviceId);
+        if (findByDevice.get(gameId, deviceHash)) {
+          return reply.code(409).send({ error: "device_in_use", message: "This device already has a guest account. Sign in as guest to use it." });
+        }
+        db.prepare("UPDATE players SET device_hash = ? WHERE game_id = ? AND id = ?").run(deviceHash, gameId, id);
+      }
+      db.prepare("DELETE FROM identities WHERE game_id = ? AND player_id = ? AND provider = ?").run(gameId, id, provider);
+      return { linked: linkedProviders(db, gameId, id) };
+    },
+  );
 
   /** Rename and get a fresh token carrying the new name. */
   app.patch<{ Body: { displayName: string } }>(

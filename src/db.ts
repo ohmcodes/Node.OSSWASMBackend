@@ -232,6 +232,7 @@ function migrateColumns(db: Db): void {
     ["games", "server_mode", "TEXT NOT NULL DEFAULT 'own'"],
     ["games", "managed_allowed", "INTEGER NOT NULL DEFAULT 0"],
     ["games", "idle_seconds", "INTEGER"],
+    ["games", "public_leaderboards", "INTEGER NOT NULL DEFAULT 0"],
     ["rooms", "pinned", "INTEGER NOT NULL DEFAULT 0"],
     ["rooms", "launch_args", "TEXT"],
     ["games", "launch_args", "TEXT"],

@@ -226,6 +226,19 @@ your backend's callback page, the backend swaps the code for the itch profile (i
 player token. The game only polls the backend, so there is nothing to host or configure on the game side.
 Pending logins live in the backend's memory (10 minutes), so run one backend instance.
 
+### Linking a guest to itch.io, and going back
+
+| Player wants | Call |
+|---|---|
+| Keep guest progress and add itch login | `/v1/auth/itch/start` with the player token and `{"link": true}` |
+| The itch account already has progress (`status: "conflict"`): combine them | same, with `"merge": true` |
+| The itch account already has progress: just use it, leave the guest alone | a normal itch login (no `link`) |
+| Go back to being a guest, same progress | `DELETE /v1/me/identities/itch` |
+
+Merging cannot be undone. The itch account's id survives; it gets the better score, the higher stat and the earlier
+unlock of the two, keeps its own save where both have the same slot, and receives the guest's other slots. A linked
+player's guest button opens the linked account: unlinking does not create a second, empty guest.
+
 ## 8. Admin dashboard
 
 A web page at `https://api.yourdomain.com/admin/` shows connected servers, relay clients, players and system metrics

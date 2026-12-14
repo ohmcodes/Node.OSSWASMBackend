@@ -866,7 +866,13 @@ describe("managed servers", () => {
     expect((await call("POST", `${url}/restart`, dTok)).body.code).toBe(made.body.code);
     expect((await sync(local)).body.start[0]).toMatchObject({ roomId: made.body.roomId, code: made.body.code, args: "-Mine" });
 
+    app.roomLogs.append(made.body.roomId, dev.game, made.body.code, "line one\n");
+    expect((await call("GET", `${url}/log`, dTok)).body.text).toContain("line one");
+
     const other = await setup("other@example.com");
+    expect((await call("DELETE", `${url}/log`, { token: other.token })).status).toBe(404);
+    expect((await call("DELETE", `${url}/log`, dTok)).status).toBe(200);
+    expect((await call("GET", `${url}/log`, dTok)).body.text).toBe("");
     expect((await call("DELETE", url, { token: other.token })).status).toBe(404);
     expect((await call("DELETE", url, dTok)).status).toBe(200);
     expect((await call("GET", `${base}/rooms`, dTok)).body.rooms).toEqual([]);
@@ -910,6 +916,51 @@ describe("managed servers", () => {
 
     const other = await setup("other@example.com");
     expect((await call("PATCH", url, { token: other.token, payload: { launchArgs: "-x" } })).status).toBe(404);
+  });
+
+  it("shows a public leaderboard page only when the developer switches it on", async () => {
+    const dev = await setup();
+    const player = await guest(dev.game);
+    await call("POST", "/v1/leaderboards/main/scores", { game: dev.game, token: player.token, payload: { score: 7 } });
+    const read = (query = "") => app.inject({ method: "GET", url: `/public/leaderboards/${dev.game}${query}` });
+    expect((await read()).statusCode).toBe(404);
+
+    const url = `/v1/dev/games/${dev.game}/leaderboard-page`;
+    const other = await setup("other@example.com");
+    expect((await call("PUT", url, { token: other.token, payload: { enabled: true } })).status).toBe(404);
+    expect((await call("PUT", url, { token: dev.token, payload: { enabled: true } })).body.enabled).toBe(true);
+
+    const view = (await read()).json();
+    expect(view).toMatchObject({ boards: ["main"], board: "main", total: 1, entries: [{ rank: 1, score: 7, you: false }], you: null });
+    expect(JSON.stringify(view)).not.toContain("playerId");
+    const id = (await call("GET", "/v1/me", { game: dev.game, token: player.token })).body.id as string;
+    expect((await read(`?player=${id}`)).json().you).toMatchObject({ rank: 1, you: true });
+    expect((await read("?search=%25")).json().total).toBe(0); // wildcards are literal
+
+    // Each game has its own page: another game's one shows none of these scores, even for the same board and player.
+    await call("PUT", `/v1/dev/games/${other.game}/leaderboard-page`, { token: other.token, payload: { enabled: true } });
+    const elsewhere = (await app.inject({ method: "GET", url: `/public/leaderboards/${other.game}?board=main&player=${id}` })).json();
+    expect(elsewhere).toMatchObject({ boards: [], total: 0, entries: [], you: null });
+    expect((await app.inject({ method: "GET", url: `/leaderboards/${dev.game}?player=${id}` })).headers["content-type"]).toContain("text/html");
+    expect((await app.inject({ method: "GET", url: "/leaderboards/assets/page.js" })).statusCode).toBe(200);
+  });
+
+  it("keeps one build per game: a new upload replaces it", async () => {
+    const dev = await setup();
+    await allow(dev.game, true);
+    const base = `/v1/dev/games/${dev.game}`;
+    const data = Buffer.from([0x1f, 0x8b, 1, 2]);
+    const upload = async (platform: string) => {
+      const started = await call("POST", `${base}/builds`, { token: dev.token, payload: { platform, size: data.length } });
+      await chunk(`${base}/builds/${started.body.buildId}`, dev.token, data, 0);
+      await call("POST", `${base}/builds/${started.body.buildId}/complete`, { token: dev.token });
+      return started.body.buildId as string;
+    };
+    await upload("linux");
+    await upload("windows");
+    const last = await upload("linux");
+    const builds = (await call("GET", `${base}/hosting`, { token: dev.token })).body.builds as { id: string }[];
+    expect(builds.map((b) => b.id)).toEqual([last]);
   });
 
   it("rejects a file that is not a .tar.gz", async () => {

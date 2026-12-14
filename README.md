@@ -73,10 +73,13 @@ Auth headers: players send `Authorization: Bearer <token>`; dedicated servers se
 |---|---|---|---|
 | POST | `/v1/auth/guest` | – | `{deviceId?, displayName?}` → `{token, expiresIn, player:{id, displayName, createdAt}}`. Same `deviceId` returns the same player. |
 | GET | `/v1/auth/providers` | – | → `{providers:[{name:"guest"},{name:"itch",label}]}` (itch only when `ITCH_CLIENT_ID` is set) |
-| POST | `/v1/auth/itch/start` | – | → `{authorizeUrl, pollId, expiresIn}`. The game opens `authorizeUrl` in a browser tab. 501 when itch is off. |
-| GET | `/v1/auth/itch/status/:pollId` | – | → `{status:"pending"}`, or once `{status:"done", token, expiresIn, player}`, or `{status:"error", message}`. 404 when unknown/expired. |
+| POST | `/v1/auth/itch/start` | – (player to link) | `{link?, merge?}` → `{authorizeUrl, pollId, expiresIn, link}`. The game opens `authorizeUrl` in a browser tab. 501 when itch is off. |
+| GET | `/v1/auth/itch/status/:pollId` | – | → `{status:"pending"}`, or once `{status:"done", token, expiresIn, player}`, `{status:"error", message}` or, when linking, `{status:"conflict", message}`. 404 when unknown/expired. |
+| GET | `/leaderboards/:gameId` | – | Public leaderboard page (`?board=`, `?player=<id>` shows that player's rank). Hosted: off until the developer switches it on (portal Overview). |
+| GET | `/public/leaderboards/:gameId` | – | The page's data: `{game, boards, board, total, entries, you}` (`board`, `search`, `player`, `offset`). No player ids, banned players left out. |
+| DELETE | `/v1/me/identities/:provider` | player | Unlink (`itch`). `{deviceId?}` is needed for an account that was made through itch.io. → `{linked}` |
 | GET | `/v1/auth/itch/callback` | – | itch.io redirects the player's browser here (`code`, `state`); shows a small "you can close this window" page. |
-| GET | `/v1/me` | player | → `{id, displayName, createdAt}` |
+| GET | `/v1/me` | player | → `{id, displayName, createdAt, linked}` |
 | PATCH | `/v1/me` | player | `{displayName}` → new `{token, player}` |
 
 ### Server list

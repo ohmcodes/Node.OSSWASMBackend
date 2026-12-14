@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { randomToken } from "../auth.js";
-import { countPlayers } from "../data.js";
+import { playerClaims, randomToken } from "../auth.js";
+import { countPlayers, linkedProviders, mergePlayers } from "../data.js";
 import { now } from "../db.js";
 import { quotasFor } from "../game.js";
 import { sanitizeDisplayName } from "../names.js";
-import { issueLogin, type PlayerRow } from "../session.js";
+import { isBanned, issueLogin, type PlayerRow } from "../session.js";
 
 /**
  * itch.io login (OAuth authorization code + PKCE, no client secret).
@@ -18,6 +18,10 @@ import { issueLogin, type PlayerRow } from "../session.js";
  *   5. the game's next poll returns the normal player token (once).
  * The redirect URI (ITCH_REDIRECT_URI, default <PUBLIC_URL>/v1/auth/itch/callback) must be registered on the itch.io
  * OAuth app. Pending logins live in memory (single backend instance, ITCH_LOGIN_TTL_SECONDS, default 10 minutes).
+ *
+ * Linking: start with a player token and {"link": true} to attach the itch.io account to that player (same id, same
+ * progress). If the account already belongs to another player the result is "conflict"; adding {"merge": true} moves
+ * the current player's progress into that one. DELETE /v1/me/identities/itch unlinks (routes/auth.ts).
  */
 
 type Pending = {
@@ -26,8 +30,13 @@ type Pending = {
   gameId: string;
   verifier: string;
   expiresAt: number;
-  result?: { status: "done"; body: object } | { status: "error"; message: string };
+  /** Set when a signed-in player is linking this provider instead of logging in with it. */
+  link?: { playerId: string; merge: boolean };
+  result?: { status: "done"; body: object } | { status: "error" | "conflict"; message: string };
 };
+
+/** The provider account already belongs to another player and merging was not asked for. */
+class LinkConflict extends Error {}
 
 const PROVIDER = "itch";
 
@@ -72,9 +81,18 @@ export default async function itchRoutes(app: FastifyInstance) {
     providers: [{ name: "guest", label: "Guest" }, ...(config.itchClientId ? [{ name: PROVIDER, label: "itch.io" }] : [])],
   }));
 
-  app.post("/v1/auth/itch/start", async (request, reply) => {
+  app.post<{ Body: { link?: boolean; merge?: boolean } | null }>(
+    "/v1/auth/itch/start",
+    { schema: { body: { type: ["object", "null"], properties: { link: { type: "boolean" }, merge: { type: "boolean" } } } } },
+    async (request, reply) => {
     if (!config.itchClientId) {
       return reply.code(501).send({ error: "provider_disabled", message: "itch.io login is not configured (ITCH_CLIENT_ID)." });
+    }
+    let link: Pending["link"];
+    if (request.body?.link) {
+      const claims = await playerClaims(request);
+      if (!claims) return reply.code(401).send({ error: "unauthorized", message: "Sign in before linking an account." });
+      link = { playerId: claims.sub, merge: request.body.merge === true };
     }
     sweep();
     if (pending.size >= 5000) return reply.code(429).send({ error: "busy", message: "Too many logins in progress." });
@@ -82,7 +100,7 @@ export default async function itchRoutes(app: FastifyInstance) {
     const state = randomToken(24);
     const verifier = randomToken(32); // 64 characters: inside the 43-128 PKCE limit
     const pollId = randomToken(24);
-    pending.set(state, { pollId, gameId: request.gameId, verifier, expiresAt: now() + config.itchLoginTtl * 1000 });
+    pending.set(state, { pollId, gameId: request.gameId, verifier, expiresAt: now() + config.itchLoginTtl * 1000, link });
     byPollId.set(pollId, state);
 
     const url = new URL(config.itchAuthorizeUrl);
@@ -93,8 +111,10 @@ export default async function itchRoutes(app: FastifyInstance) {
     url.searchParams.set("state", state);
     url.searchParams.set("code_challenge", createHash("sha256").update(verifier).digest("base64url"));
     url.searchParams.set("code_challenge_method", "S256");
-    return { authorizeUrl: url.toString(), pollId, expiresIn: config.itchLoginTtl };
-  });
+    // "link" tells the game this backend understood the request (an older one would log in instead).
+    return { authorizeUrl: url.toString(), pollId, expiresIn: config.itchLoginTtl, link: !!link };
+    },
+  );
 
   app.get<{ Params: { pollId: string } }>("/v1/auth/itch/status/:pollId", async (request, reply) => {
     const state = byPollId.get(request.params.pollId);
@@ -107,7 +127,7 @@ export default async function itchRoutes(app: FastifyInstance) {
     drop(state); // the result is handed out once
     return entry.result.status === "done"
       ? { status: "done", ...entry.result.body }
-      : { status: "error", message: entry.result.message };
+      : { status: entry.result.status, message: entry.result.message };
   });
 
   async function finish(code: string, entry: Pending): Promise<PlayerRow> {
@@ -138,6 +158,7 @@ export default async function itchRoutes(app: FastifyInstance) {
 
     const gameId = entry.gameId;
     const known = findIdentity.get(gameId, PROVIDER, subject) as { player_id: string } | undefined;
+    if (entry.link) return linkAccount(gameId, subject, entry.link, known?.player_id);
     if (known) {
       touch.run(now(), gameId, known.player_id);
       const row = findPlayer.get(gameId, known.player_id) as PlayerRow | undefined;
@@ -160,6 +181,23 @@ export default async function itchRoutes(app: FastifyInstance) {
     return { id, display_name: name, created_at: t };
   }
 
+  /** Attaches the itch.io account to the player who asked, or merges that player into the account's owner. */
+  function linkAccount(gameId: string, subject: string, link: NonNullable<Pending["link"]>, owner: string | undefined): PlayerRow {
+    const me = findPlayer.get(gameId, link.playerId) as PlayerRow | undefined;
+    if (!me || isBanned(db, gameId, me.id)) throw new Error("This player is no longer available.");
+    if (owner === me.id) return me;
+    if (linkedProviders(db, gameId, me.id).includes(PROVIDER)) throw new Error("This player is already linked to another itch.io account.");
+    if (!owner) {
+      insertIdentity.run(gameId, PROVIDER, subject, me.id, now());
+      return me;
+    }
+    if (!link.merge) throw new LinkConflict("This itch.io account already has its own progress in this game.");
+    const target = findPlayer.get(gameId, owner) as PlayerRow | undefined;
+    if (!target || isBanned(db, gameId, owner)) throw new Error("This player is blocked in this game.");
+    mergePlayers(db, gameId, me.id, owner);
+    return target;
+  }
+
   /** itch.io redirects the player's browser here. */
   app.get<{ Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>(
     "/v1/auth/itch/callback",
@@ -180,8 +218,12 @@ export default async function itchRoutes(app: FastifyInstance) {
         const login = issueLogin(app, entry.gameId, row);
         if (!login) throw new Error("This player is blocked in this game.");
         entry.result = { status: "done", body: login };
-        return page("Logged in", `Welcome, ${row.display_name}! You can close this window and return to the game.`, true);
+        return page(entry.link ? "Account linked" : "Logged in", `Welcome, ${row.display_name}! You can close this window and return to the game.`, true);
       } catch (err) {
+        if (err instanceof LinkConflict) {
+          entry.result = { status: "conflict", message: err.message };
+          return page("Not linked", `${err.message} Return to the game to choose what to do.`, false);
+        }
         app.log.warn({ err }, "itch.io login failed");
         entry.result = { status: "error", message: err instanceof Error ? err.message : "Login failed." };
         return reply.code(502).send(page("Login failed", "Something went wrong talking to itch.io. Return to the game and try again.", false));

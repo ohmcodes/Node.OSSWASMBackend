@@ -5,7 +5,7 @@ import { createRoom, deleteRoom, launchArgs, liveRunners, restartRoom, type Room
 import { launchArgsProblem, MAX_LAUNCH_ARGS } from "../runner/launch-args.js";
 
 /**
- * Managed servers by hand: list them, start one without a game client, stop, change, start again or delete one and read its log. Registered twice:
+ * Managed servers by hand: list them, start one without a game client, stop, change, start again or delete one and read or clear its log. Registered twice:
  * for the operator (every game) and for a developer (their own game only).
  */
 
@@ -188,4 +188,12 @@ export function registerRoomControl(app: FastifyInstance, scope: Scope): void {
       return { ...log, closed: isOff(room) };
     },
   );
+
+  app.delete<{ Params: { roomId: string } }>(`${base}/rooms/:roomId/log`, { ...routeOptions, schema: { params: roomParams } }, async (request, reply) => {
+    const room = roomFor(request, request.params.roomId);
+    if (!room) return notFound(reply);
+    app.roomLogs.clear(room.id);
+    audit(db, actor(request), "room.log_clear", room.game_id, { roomId: room.id });
+    return { ok: true };
+  });
 }

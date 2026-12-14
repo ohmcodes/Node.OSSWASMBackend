@@ -34,6 +34,46 @@ export function deletePlayerData(db: Db, gameId: string, playerId: string): bool
   return true;
 }
 
+/**
+ * Moves one player's progress into another player of the same game and deletes the first. Cannot be undone.
+ * Where both have something: the better score, the higher stat, the earlier unlock and the target's save win.
+ * The device moves too (so its guest login opens the target) unless the target already has a device of its own.
+ */
+export function mergePlayers(db: Db, gameId: string, from: string, into: string): void {
+  if (from === into) return;
+  const move = (sql: string) => db.prepare(sql).run(into, gameId, from);
+  db.exec("BEGIN");
+  try {
+    move(`INSERT INTO scores (game_id, board, player_id, score, updated_at)
+          SELECT game_id, board, ?, score, updated_at FROM scores WHERE game_id = ? AND player_id = ?
+          ON CONFLICT (game_id, board, player_id) DO UPDATE SET score = excluded.score, updated_at = excluded.updated_at
+          WHERE excluded.score > scores.score`);
+    move(`INSERT INTO player_stats (game_id, player_id, stat, value)
+          SELECT game_id, ?, stat, value FROM player_stats WHERE game_id = ? AND player_id = ?
+          ON CONFLICT (game_id, player_id, stat) DO UPDATE SET value = max(value, excluded.value)`);
+    move(`INSERT INTO player_achievements (game_id, player_id, achievement_id, unlocked_at)
+          SELECT game_id, ?, achievement_id, unlocked_at FROM player_achievements WHERE game_id = ? AND player_id = ?
+          ON CONFLICT (game_id, player_id, achievement_id) DO UPDATE SET unlocked_at = min(unlocked_at, excluded.unlocked_at)`);
+    move(`INSERT OR IGNORE INTO saves (game_id, player_id, slot, data, updated_at)
+          SELECT game_id, ?, slot, data, updated_at FROM saves WHERE game_id = ? AND player_id = ?`);
+    const device = db.prepare("SELECT device_hash FROM players WHERE game_id = ? AND id = ?").get(gameId, from) as { device_hash: string | null } | undefined;
+    for (const table of ["player_achievements", "player_stats", "scores", "saves", "identities", "installs"]) {
+      db.prepare(`DELETE FROM ${table} WHERE game_id = ? AND player_id = ?`).run(gameId, from);
+    }
+    db.prepare("DELETE FROM players WHERE game_id = ? AND id = ?").run(gameId, from);
+    db.prepare("UPDATE players SET device_hash = COALESCE(device_hash, ?) WHERE game_id = ? AND id = ?").run(device?.device_hash ?? null, gameId, into);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** External logins linked to a player, e.g. ["itch"]. */
+export const linkedProviders = (db: Db, gameId: string, playerId: string): string[] =>
+  (db.prepare("SELECT provider FROM identities WHERE game_id = ? AND player_id = ? ORDER BY provider").all(gameId, playerId) as { provider: string }[])
+    .map((r) => r.provider);
+
 const GAME_TABLES = ["player_achievements", "player_stats", "achievement_defs", "scores", "saves", "identities", "installs", "servers", "players", "api_keys", "rooms", "server_builds"];
 
 function deleteGameRows(db: Db, gameId: string): void {

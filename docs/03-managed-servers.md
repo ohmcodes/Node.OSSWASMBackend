@@ -82,6 +82,8 @@ Wine is not a supported way to run a Windows server; use a Linux build.
   empty* ticked, stays up until you press **Stop** (click twice). Players join it from the list or with its code.
 - **Log** shows the server's output live (a few seconds behind). Join tickets and keys are blanked. The backend keeps
   the last 256 KB per server in memory, also after the server stopped; the runner keeps the file of the latest run in `logs/`.
+  **Download** saves what the backend holds as a `.log` file. **Clear** empties the backend's copy (not the runner's file);
+  new lines keep arriving. A backend restart also forgets the logs.
 - Logs exist only for servers the runner starts. A server you run yourself (`run-server.ps1`) logs where you run it.
 - A stopped server (by you, because it was empty, or after a crash) stays in the list with its invite code:
   **Parameters** changes it, **Start** runs it again with the same code, **Delete** removes it. The newest 30 per game

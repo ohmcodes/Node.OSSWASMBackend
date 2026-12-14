@@ -16,7 +16,6 @@ import type { GameRef } from "./game-manager.js";
  */
 
 export const CHUNK_BYTES = 50 * 1024 * 1024;
-const KEEP_BUILDS = 2; // per platform: the current one and one to fall back to
 
 interface BuildRow {
   id: string;
@@ -219,10 +218,11 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
         return reply.code(400).send({ error: "not_archive", message: "The file is not a .zip or .tar.gz archive." });
       }
       db.prepare("UPDATE server_builds SET status = 'ready', created_at = ? WHERE id = ?").run(now(), build.id);
-      const ready = db
-        .prepare("SELECT * FROM server_builds WHERE game_id = ? AND platform = ? AND status = 'ready' ORDER BY created_at DESC, rowid DESC")
-        .all(game.id, build.platform) as unknown as BuildRow[];
-      for (const old of ready.slice(KEEP_BUILDS)) await removeBuild(old);
+      // One build per game: the new one replaces whatever was there, of either platform.
+      const replaced = db
+        .prepare("SELECT * FROM server_builds WHERE game_id = ? AND status = 'ready' AND id != ?")
+        .all(game.id, build.id) as unknown as BuildRow[];
+      for (const old of replaced) await removeBuild(old);
       audit(db, actor(request), "build.upload", game.id, { buildId: build.id, platform: build.platform, size: build.size });
       return { id: build.id, status: "ready" };
     },

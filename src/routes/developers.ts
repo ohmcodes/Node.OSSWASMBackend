@@ -9,6 +9,7 @@ import { burnPasswordTime, generateKey, hashPassword, type KeyRow, verifyPasswor
 import { removeGameBuildFiles } from "../rooms.js";
 import { registerGameManager } from "./game-manager.js";
 import { registerHosting } from "./hosting.js";
+import { registerLeaderboardSwitch } from "./leaderboard-page.js";
 import { registerRoomControl } from "./room-control.js";
 import { safeEqual, sha256 } from "../auth.js";
 
@@ -415,6 +416,13 @@ export default async function developerRoutes(app: FastifyInstance) {
   // ---- managed servers (mode, build upload, rooms) -----------------------------------------------------------------
 
   registerHosting(app, {
+    base: "/v1/dev/games/:id",
+    routeOptions: { preHandler: requireDeveloper },
+    resolve: (request) => ownGame(request, (request.params as { id: string }).id),
+    actor,
+  });
+
+  registerLeaderboardSwitch(app, {
     base: "/v1/dev/games/:id",
     routeOptions: { preHandler: requireDeveloper },
     resolve: (request) => ownGame(request, (request.params as { id: string }).id),

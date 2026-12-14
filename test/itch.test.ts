@@ -149,3 +149,73 @@ describe("itch.io login", () => {
     vi.useRealTimers();
   });
 });
+
+describe("linking accounts", () => {
+  const device = "device-aaaaaaaaaaaaaaaa";
+  type Login = { token: string; player: { id: string } };
+  const auth = (l: Login) => ({ authorization: `Bearer ${l.token}` });
+  const guest = async (deviceId = device) =>
+    (await app.inject({ method: "POST", url: "/v1/auth/guest", payload: { deviceId } })).json() as Login;
+  /** Runs one itch login or link and returns what the game's poll gets. */
+  async function itch(player?: Login, body?: object) {
+    const res = await app.inject({ method: "POST", url: "/v1/auth/itch/start", headers: player ? auth(player) : {}, payload: body });
+    const { authorizeUrl, pollId } = res.json() as { authorizeUrl: string; pollId: string };
+    await app.inject({ method: "GET", url: `/v1/auth/itch/callback?code=abc&state=${new URL(authorizeUrl).searchParams.get("state")}` });
+    return (await poll(pollId)).json() as Login & { status: string };
+  }
+  const me = async (l: Login) => (await app.inject({ method: "GET", url: "/v1/me", headers: auth(l) })).json();
+  const unlink = (l: Login, payload?: object) => app.inject({ method: "DELETE", url: "/v1/me/identities/itch", headers: auth(l), payload });
+  const score = (l: Login, value: number) => app.inject({ method: "POST", url: "/v1/leaderboards/main/scores", headers: auth(l), payload: { score: value } });
+  const save = (l: Login, slot: string, data: string) => app.inject({ method: "PUT", url: `/v1/saves/${slot}`, headers: auth(l), payload: { data } });
+  const load = async (l: Login, slot: string) => (await app.inject({ method: "GET", url: `/v1/saves/${slot}`, headers: auth(l) })).json().data;
+
+  it("needs a signed-in player", async () => {
+    const res = await app.inject({ method: "POST", url: "/v1/auth/itch/start", payload: { link: true } });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("links a guest in place, then unlinks back to the same guest", async () => {
+    const g = await guest();
+    const linked = await itch(g, { link: true });
+    expect(linked).toMatchObject({ status: "done", player: { id: g.player.id } });
+    expect(await me(linked)).toMatchObject({ linked: ["itch"] });
+    expect((await itch()).player.id).toBe(g.player.id); // itch login on another device
+    expect((await guest()).player.id).toBe(g.player.id);
+
+    const after = await guest();
+    expect((await unlink(after)).json()).toEqual({ linked: [] });
+    expect((await guest()).player.id).toBe(g.player.id);
+    expect((await unlink(await guest())).statusCode).toBe(404);
+    expect((await itch()).player.id).not.toBe(g.player.id); // itch is a new player again
+  });
+
+  it("asks before merging, then keeps the best of both", async () => {
+    const itchPlayer = await itch(); // played with itch first, on another device
+    await score(itchPlayer, 500);
+    await save(itchPlayer, "a", "from itch");
+    const g = await guest();
+    await score(g, 900);
+    await save(g, "a", "from guest");
+    await save(g, "b", "only guest");
+
+    expect(await itch(g, { link: true })).toMatchObject({ status: "conflict" });
+    expect(await me(g)).toMatchObject({ id: g.player.id, linked: [] });
+
+    const merged = await itch(g, { link: true, merge: true });
+    expect(merged).toMatchObject({ status: "done", player: { id: itchPlayer.player.id } });
+    expect(await load(merged, "a")).toBe("from itch");
+    expect(await load(merged, "b")).toBe("only guest");
+    const board = (await app.inject({ method: "GET", url: "/v1/leaderboards/main" })).json() as { entries: { playerId: string; score: number }[] };
+    expect(board.entries).toEqual([expect.objectContaining({ playerId: itchPlayer.player.id, score: 900 })]);
+    expect((await guest()).player.id).toBe(itchPlayer.player.id); // the device moved with the progress
+  });
+
+  it("needs a device before unlinking an account made through itch", async () => {
+    const player = await itch();
+    expect((await unlink(player)).json().error).toBe("device_required");
+    await guest("device-bbbbbbbbbbbbbbbb");
+    expect((await unlink(player, { deviceId: "device-bbbbbbbbbbbbbbbb" })).json().error).toBe("device_in_use");
+    expect((await unlink(player, { deviceId: device })).statusCode).toBe(200);
+    expect((await guest()).player.id).toBe(player.player.id);
+  });
+});
