@@ -6,7 +6,7 @@ import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { findServer, unpack } from "../src/runner/builds.js";
 import { restartRoom, type RoomRow, stopRoom } from "../src/rooms.js";
-import { detectAddress, firstAddress } from "../src/runner/address.js";
+import { detectAddress, firstAddress, multihomeArgs } from "../src/runner/address.js";
 import { launchArgsProblem, splitLaunchArgs } from "../src/runner/launch-args.js";
 import { Runner } from "../src/runner/runner.js";
 
@@ -51,6 +51,15 @@ describe("server runner", () => {
     expect(firstAddress({ lo: [adapter("127.0.0.1", true)], a: [adapter("169.254.1.2")], b: [adapter("192.168.1.50")] })).toBe("192.168.1.50");
     expect(firstAddress({})).toBe("127.0.0.1");
     expect(await detectAddress()).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+  });
+
+  it("binds servers only to an address this machine really has", () => {
+    const adapter = (address: string, internal = false) => ({ address, internal, family: "IPv4" }) as never;
+    const adapters = { lo: [adapter("127.0.0.1", true)], eth0: [adapter("192.168.1.190")], docker0: [adapter("172.17.0.1")] };
+    expect(multihomeArgs("192.168.1.190", adapters)).toEqual(["-multihome=192.168.1.190"]);
+    expect(multihomeArgs("203.0.113.7", adapters)).toEqual([]);
+    expect(multihomeArgs("127.0.0.1", adapters)).toEqual([]);
+    expect(launchArgsProblem("-multihome=10.0.0.1")).toContain("-multihome");
   });
 
   it("unpacks a zip as well as a tar.gz", async () => {

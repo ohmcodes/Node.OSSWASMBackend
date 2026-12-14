@@ -7,7 +7,22 @@
 export const MAX_LAUNCH_ARGS = 1000;
 
 /** Set by the runner itself: a server with another value could not be reached or would not belong to its room. */
-const RESERVED = /^-+(port|abslog|wasmossbackendurl|wasmossgameid|wasmosspublicaddress|wasmossinvitecode|wasmossrequireticket)(=|$)/i;
+const RESERVED = /^-+(port|abslog|wasmossbackendurl|wasmossgameid|wasmosspublicaddress|wasmossinvitecode|wasmossrequireticket|wasmossbuildkey|wasmossserverkey|multihome)(=|$)/i;
+
+/** What the runner puts on every managed server's command line, for display. <...> differs per runner or per room. */
+export const automaticLaunchArgs = (gameId: string): string[] => [
+  "-log",
+  "-unattended",
+  "-port=<free game port>",
+  "-multihome=<runner address>",
+  "-WasmOssBackendUrl=<backend address>",
+  `-WasmOssGameId=${gameId}`,
+  "-WasmOssPublicAddress=<runner address>:<port>",
+  "-WasmOssInviteCode=<room code>",
+  "-WasmOssRequireTicket",
+  "-WasmOssMaxPlayers=<if the room sets one>",
+  "-ABSLOG=<room log file>",
+];
 
 /** Splits on spaces; double quotes keep spaces inside one argument and are removed. */
 export function splitLaunchArgs(line: string): string[] {

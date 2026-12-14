@@ -2,6 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { multihomeArgs } from "./address.js";
 import { fetchBuild, findServer, makeExecutable } from "./builds.js";
 import { splitLaunchArgs } from "./launch-args.js";
 
@@ -265,7 +266,9 @@ export class Runner {
       if (instance.stopped || !exe) return;
       const logFile = resolve(options.workDir, "logs", `${order.roomId}.log`);
       rmSync(logFile, { force: true }); // a server started again must not resend its old log
-      const extra = splitLaunchArgs(order.args ?? "");
+      const bind = multihomeArgs(options.address);
+      // A -multihome saved before the runner added its own must not compete with it.
+      const extra = splitLaunchArgs(order.args ?? "").filter((a) => !bind.length || !/^-+multihome(=|$)/i.test(a));
       const args = [
         ...before,
         // Unreal reads the map from the first argument, so anything that is not a switch goes first.
@@ -273,6 +276,7 @@ export class Runner {
         "-log",
         "-unattended",
         `-port=${port}`,
+        ...bind,
         `-WasmOssBackendUrl=${options.serverBackendUrl}`,
         `-WasmOssGameId=${order.gameId}`,
         `-WasmOssPublicAddress=${options.address}:${port}`,

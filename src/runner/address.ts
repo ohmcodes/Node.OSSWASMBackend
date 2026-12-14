@@ -20,6 +20,17 @@ export function detectAddress(): Promise<string> {
   });
 }
 
+/**
+ * Binds a game server to the address it advertises, so its replies come from there. Without this a server listens on
+ * every address and, with host networking, Linux answers the backend container from the Docker bridge address: the
+ * relay drops those replies and players time out. Nothing is added when the address is not one of this machine's
+ * adapters (a public or forwarded RUNNER_ADDRESS cannot be bound).
+ */
+export function multihomeArgs(address: string, adapters: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces()): string[] {
+  const own = Object.values(adapters).some((list) => list?.some((a) => a.family === "IPv4" && !a.internal && a.address === address));
+  return own ? [`-multihome=${address}`] : [];
+}
+
 /** Without a default route (offline LAN): the first real adapter address. */
 export function firstAddress(adapters: NodeJS.Dict<NetworkInterfaceInfo[]>): string {
   const all = Object.values(adapters).flatMap((list) => list ?? []);

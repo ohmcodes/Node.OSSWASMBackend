@@ -221,7 +221,7 @@ export default async function roomRoutes(app: FastifyInstance) {
           code: room.code,
           key,
           maxPlayers: room.max_players,
-          args: launchArgs(db, config, room.game_id, room.launch_args),
+          args: launchArgs(db, config, room.game_id, room.launch_args, platform),
           build: latestBuild(db, room.game_id, platform) ?? null,
         });
       };

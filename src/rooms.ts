@@ -172,10 +172,16 @@ export interface NewRoom {
 
 type Refusal = { status: number; error: string; message: string };
 
-/** The launch parameters a server of this game gets: its own, else the game's default, else ROOM_LAUNCH_ARGS. */
-export function launchArgs(db: Db, config: Config, gameId: string, own: string | null): string {
+/**
+ * The launch parameters a server of this game gets: its own, else the newest build's, else the game's default, else
+ * ROOM_LAUNCH_ARGS. Without a platform (dashboards) the newest build of either one counts.
+ */
+export function launchArgs(db: Db, config: Config, gameId: string, own: string | null, platform?: Platform): string {
+  const build = db
+    .prepare("SELECT launch_args FROM server_builds WHERE game_id = ? AND platform = COALESCE(?, platform) AND status = 'ready' ORDER BY created_at DESC, rowid DESC LIMIT 1")
+    .get(gameId, platform ?? null) as { launch_args: string | null } | undefined;
   const game = db.prepare("SELECT launch_args FROM games WHERE id = ?").get(gameId) as { launch_args: string | null } | undefined;
-  return own ?? game?.launch_args ?? config.roomLaunchArgs;
+  return own ?? build?.launch_args ?? game?.launch_args ?? config.roomLaunchArgs;
 }
 
 /** Queues a room for a runner, or says why none can be started right now. */

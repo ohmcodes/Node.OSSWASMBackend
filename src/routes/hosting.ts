@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, RouteShorthandOptio
 import { audit } from "../audit.js";
 import { now } from "../db.js";
 import { GAME_ID_PATTERN } from "../game.js";
-import { launchArgsProblem, MAX_LAUNCH_ARGS } from "../runner/launch-args.js";
+import { automaticLaunchArgs, launchArgsProblem, MAX_LAUNCH_ARGS } from "../runner/launch-args.js";
 import { buildFile, liveRunners, type Platform, runnerCanServe } from "../rooms.js";
 import type { GameRef } from "./game-manager.js";
 
@@ -25,6 +25,7 @@ interface BuildRow {
   size: number;
   status: "uploading" | "ready";
   created_at: number;
+  launch_args: string | null;
 }
 
 interface Scope {
@@ -54,6 +55,8 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
     reply.code(403).send({ error: "managed_not_allowed", message: "The operator has not enabled managed servers for this game." });
   const getBuild = (gameId: string, buildId: string) =>
     db.prepare("SELECT * FROM server_builds WHERE id = ? AND game_id = ?").get(buildId, gameId) as unknown as BuildRow | undefined;
+  const argsSchema = { type: ["string", "null"], maxLength: MAX_LAUNCH_ARGS } as const;
+  const badArgs = (reply: FastifyReply, message: string) => reply.code(400).send({ error: "bad_launch_args", message });
   const sizeOf = (file: string) => stat(file).then((s) => s.size, () => 0);
   const removeBuild = async (build: BuildRow) => {
     db.prepare("DELETE FROM server_builds WHERE id = ?").run(build.id);
@@ -87,9 +90,10 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       defaultIdleSeconds: config.roomIdleSeconds,
       launchArgs: row.launch_args,
       backendLaunchArgs: config.roomLaunchArgs,
+      automaticArgs: automaticLaunchArgs(game.id),
       chunkBytes: CHUNK_BYTES,
       maxBuildBytes: config.maxBuildBytes,
-      builds: builds.map((b) => ({ id: b.id, platform: b.platform, size: b.size, status: b.status, createdAt: b.created_at })),
+      builds: builds.map((b) => ({ id: b.id, platform: b.platform, size: b.size, status: b.status, createdAt: b.created_at, launchArgs: b.launch_args })),
       rooms,
     };
   });
@@ -107,7 +111,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
           properties: {
             serverMode: { type: "string", enum: ["own", "managed"] },
             idleSeconds: { type: ["integer", "null"], minimum: 10, maximum: 86400 },
-            launchArgs: { type: ["string", "null"], maxLength: MAX_LAUNCH_ARGS },
+            launchArgs: argsSchema,
           },
         },
       },
@@ -117,7 +121,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       if (!game) return notFound(reply);
       const { serverMode, idleSeconds, launchArgs } = request.body;
       const problem = launchArgs ? launchArgsProblem(launchArgs) : "";
-      if (problem) return reply.code(400).send({ error: "bad_launch_args", message: problem });
+      if (problem) return badArgs(reply, problem);
       if (serverMode === "managed" && !allowed(game.id)) return notAllowed(reply);
       if (serverMode) {
         db.prepare("UPDATE games SET server_mode = ? WHERE id = ?").run(serverMode, game.id);
@@ -136,7 +140,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
     },
   );
 
-  app.post<{ Body: { platform: Platform; size: number } }>(
+  app.post<{ Body: { platform: Platform; size: number; launchArgs?: string | null } }>(
     `${base}/builds`,
     {
       ...routeOptions,
@@ -146,7 +150,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
           type: "object",
           required: ["platform", "size"],
           additionalProperties: false,
-          properties: { platform: { type: "string", enum: ["windows", "linux"] }, size: { type: "integer", minimum: 1 } },
+          properties: { platform: { type: "string", enum: ["windows", "linux"] }, size: { type: "integer", minimum: 1 }, launchArgs: argsSchema },
         },
       },
     },
@@ -155,6 +159,9 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       if (!game) return notFound(reply);
       if (!allowed(game.id)) return notAllowed(reply);
       const { platform, size } = request.body;
+      const args = request.body.launchArgs?.trim() || null;
+      const problem = args ? launchArgsProblem(args) : "";
+      if (problem) return badArgs(reply, problem);
       if (size > config.maxBuildBytes) return reply.code(413).send({ error: "too_large", message: "The build is larger than this backend accepts." });
       // One upload at a time per game: starting again drops the unfinished one.
       for (const old of db.prepare("SELECT * FROM server_builds WHERE game_id = ? AND status = 'uploading'").all(game.id) as unknown as BuildRow[]) {
@@ -162,7 +169,7 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       }
       const id = randomUUID();
       await mkdir(dirname(buildFile(config, game.id, id)), { recursive: true });
-      db.prepare("INSERT INTO server_builds (id, game_id, platform, size, created_at) VALUES (?, ?, ?, ?, ?)").run(id, game.id, platform, size, now());
+      db.prepare("INSERT INTO server_builds (id, game_id, platform, size, launch_args, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, game.id, platform, size, args, now());
       return reply.code(201).send({ buildId: id, chunkBytes: CHUNK_BYTES });
     },
   );
@@ -218,6 +225,29 @@ export function registerHosting(app: FastifyInstance, scope: Scope): void {
       for (const old of ready.slice(KEEP_BUILDS)) await removeBuild(old);
       audit(db, actor(request), "build.upload", game.id, { buildId: build.id, platform: build.platform, size: build.size });
       return { id: build.id, status: "ready" };
+    },
+  );
+
+  app.patch<{ Params: { id: string; buildId: string }; Body: { launchArgs: string | null } }>(
+    `${base}/builds/:buildId`,
+    {
+      ...routeOptions,
+      schema: {
+        params: buildParams,
+        body: { type: "object", required: ["launchArgs"], additionalProperties: false, properties: { launchArgs: argsSchema } },
+      },
+    },
+    async (request, reply) => {
+      const game = resolve(request);
+      const build = game ? getBuild(game.id, request.params.buildId) : undefined;
+      if (!game || !build) return reply.code(404).send({ error: "not_found", message: "No such build." });
+      if (!allowed(game.id)) return notAllowed(reply);
+      const args = request.body.launchArgs?.trim() || null;
+      const problem = args ? launchArgsProblem(args) : "";
+      if (problem) return badArgs(reply, problem);
+      db.prepare("UPDATE server_builds SET launch_args = ? WHERE id = ?").run(args, build.id);
+      audit(db, actor(request), "build.launch_args", game.id, { buildId: build.id });
+      return { id: build.id, launchArgs: args };
     },
   );
 

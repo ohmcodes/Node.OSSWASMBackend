@@ -6,7 +6,11 @@
 
 ## Unreleased
 
+### Fixed
+- **Web players timed out joining managed servers** (`ConnectionTimeout`) on a host-networking runner: the server answered from the Docker bridge address and the relay dropped it. The runner now starts servers with `-multihome=<its address>`. Needs the new runner image. `-multihome`, `-WasmOssBuildKey` and `-WasmOssServerKey` can no longer be set by hand.
+
 ### Added
+- **Launch parameters per server build** (portal Hosting tab): typed at upload, editable later, used by new servers in place of the game's default. The page also lists, read-only, what the runner sets itself. `PATCH {base}/builds/:buildId`.
 - The runner finds its own address (the default route's) when `RUNNER_ADDRESS` is empty.
 - **Launch parameters for managed servers**: a default per game (portal Hosting tab) or per backend (`ROOM_LAUNCH_ARGS`), and a value per server when starting by hand or after stopping it. The runner's own switches (port, backend URL, Game ID, address, invite code, ticket, log file) cannot be overridden. Needs the new runner image.
 - A stopped server stays listed with its invite code: **Parameters**, **Start** and **Delete** (30 per game are kept). `POST {base}/rooms/:roomId/stop`, `POST .../restart`, `PATCH .../:roomId`.

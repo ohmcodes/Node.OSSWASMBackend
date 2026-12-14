@@ -95,13 +95,14 @@ Hosting tab. `ROOM_JOIN_TIMEOUT_SECONDS` covers one that nobody ever joined.
 Extra command line for the game server, for example `/Game/Maps/Arena -ExecCmds="stat fps"`. The first value found wins:
 
 1. The server's own (*Start server* form, or **Parameters** on a stopped one).
-2. The game's default: portal > Hosting > *Default launch parameters*. Also used for servers players create.
-3. `ROOM_LAUNCH_ARGS` on the backend (the only default in self-host mode).
+2. The newest build's: portal > Hosting > *Additional launch parameters*, typed at upload or changed later on the build.
+3. The game's default: portal > Hosting > *Default launch parameters*, for builds that have none.
+4. `ROOM_LAUNCH_ARGS` on the backend (the only default in self-host mode).
 
-An own value **replaces** the default, it is not added to it. Double quotes keep spaces inside one value. Anything not
+2 to 4 also apply to servers players create. An own value **replaces** the default, it is not added to it. Double quotes keep spaces inside one value. Anything not
 starting with `-` (a map) is placed first, where Unreal expects it. `-port`, `-ABSLOG`, `-WasmOssBackendUrl`,
-`-WasmOssGameId`, `-WasmOssPublicAddress`, `-WasmOssInviteCode` and `-WasmOssRequireTicket` belong to the runner and are
-refused. `RUNNER_SERVER_ARGS` on the runner is still added to every server. Do not put passwords here: the server's
+`-WasmOssGameId`, `-WasmOssPublicAddress`, `-WasmOssInviteCode`, `-WasmOssRequireTicket`, `-WasmOssBuildKey`,
+`-WasmOssServerKey` and `-multihome` belong to the runner and are refused. The portal lists what the runner sets. `RUNNER_SERVER_ARGS` on the runner is still added to every server. Do not put passwords here: the server's
 log, which developers can read, usually prints its command line.
 
 ## PC and editor players on a Docker runner
@@ -118,6 +119,11 @@ and picks the address of its default route. Check the runner's log:
 
 Set `RUNNER_ADDRESS` only to override it: a machine with several networks, or players over the internet (the public IP,
 with that UDP range forwarded on the router; the relay then needs NAT loopback).
+
+**Why `-multihome`.** When the advertised address belongs to the machine, the runner starts each server with
+`-multihome=<address>`, so replies come from the address players and the relay sent to. Without it a server on host
+networking answers the backend container from the Docker bridge address (`172.x`), the relay drops the reply and players
+get `ConnectionTimeout`. A public or forwarded `RUNNER_ADDRESS` is not on the machine, so nothing is added.
 
 **Why host networking.** A container on a normal Docker network cannot see the host's address, only its own `172.x`.
 

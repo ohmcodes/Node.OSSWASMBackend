@@ -877,6 +877,41 @@ describe("managed servers", () => {
     expect((await sync(local)).body.start[0].args).toBe("-Hand");
   });
 
+  it("keeps launch parameters per build and gives the newest build's to new servers", async () => {
+    const dev = await setup();
+    const base = `/v1/dev/games/${dev.game}`;
+    await allow(dev.game, true);
+    const dTok = { token: dev.token };
+    await call("PUT", `${base}/hosting`, { ...dTok, payload: { serverMode: "managed", launchArgs: "-FromGame" } });
+    const data = Buffer.from([0x1f, 0x8b, 1, 2]);
+    const refused = await call("POST", `${base}/builds`, { ...dTok, payload: { platform: "linux", size: data.length, launchArgs: "-port=1" } });
+    expect(refused.body.error).toBe("bad_launch_args");
+    const started = await call("POST", `${base}/builds`, { ...dTok, payload: { platform: "linux", size: data.length, launchArgs: " -FromBuild " } });
+    const url = `${base}/builds/${started.body.buildId}`;
+    await chunk(url, dev.token, data, 0);
+    await call("POST", `${url}/complete`, dTok);
+
+    const view = (await call("GET", `${base}/hosting`, dTok)).body;
+    expect(view.builds[0].launchArgs).toBe("-FromBuild");
+    expect(view.automaticArgs).toContain(`-WasmOssGameId=${dev.game}`);
+
+    await sync();
+    const first = await guest(dev.game);
+    await call("POST", "/v1/rooms", { game: dev.game, token: first.token, payload: {} });
+    expect((await sync()).body.start[0].args).toBe("-FromBuild");
+
+    // Cleared on the build: the game's default applies again.
+    expect((await call("PATCH", url, { ...dTok, payload: { launchArgs: "-multihome=1.2.3.4" } })).body.error).toBe("bad_launch_args");
+    expect((await call("PATCH", url, { ...dTok, payload: { launchArgs: null } })).status).toBe(200);
+    const second = await guest(dev.game);
+    const room = await call("POST", "/v1/rooms", { game: dev.game, token: second.token, payload: {} });
+    const orders = (await sync()).body.start as { roomId: string; args: string }[];
+    expect(orders.find((o) => o.roomId === room.body.roomId)?.args).toBe("-FromGame");
+
+    const other = await setup("other@example.com");
+    expect((await call("PATCH", url, { token: other.token, payload: { launchArgs: "-x" } })).status).toBe(404);
+  });
+
   it("rejects a file that is not a .tar.gz", async () => {
     const dev = await setup();
     await allow(dev.game, true);

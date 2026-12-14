@@ -1014,6 +1014,10 @@
       var send = h("button", { "class": "btn primary", type: "submit" }, icon("plus"), "Upload build");
       var progress = h("p", { "class": "muted small", role: "status" });
       var builds = h("div");
+      var auto = h("pre", { "class": "small" });
+      var buildArgs = h("input", { id: "host-build-args", type: "text", maxlength: "1000", spellcheck: "false" });
+      var buildArgsTyped = false;
+      buildArgs.addEventListener("input", function () { buildArgsTyped = true; });
       var rooms = OSSRooms.panel({ base: base, call: api });
       var idle = h("input", { id: "host-idle", type: "number", min: "10", max: "86400", step: "10" });
       var chunkBytes = 50 * 1024 * 1024, uploading = false;
@@ -1027,7 +1031,8 @@
 
       var form = h("form", { "class": "keyform", novalidate: true },
         h("div", { "class": "fld" }, h("label", { "for": "host-platform", text: "Runner's operating system" }), platform),
-        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.zip or .tar.gz)" }), file), send);
+        h("div", { "class": "fld" }, h("label", { "for": "host-file", text: "Server build (.zip or .tar.gz)" }), file),
+        h("div", { "class": "fld" }, h("label", { "for": "host-build-args", text: "Additional launch parameters for this build (optional)" }), buildArgs), send);
 
       idle.addEventListener("change", function () {
         api("PUT", base + "/hosting", { idleSeconds: idle.value ? Number(idle.value) : null }).then(function (res) {
@@ -1053,7 +1058,7 @@
         if (!f) { showMsg(msg, "Choose a .zip or .tar.gz file."); return; }
         showMsg(msg, ""); send.disabled = true; uploading = true;
         function done(text) { send.disabled = false; uploading = false; progress.textContent = ""; showMsg(msg, text || ""); load(); }
-        api("POST", base + "/builds", { platform: platform.value, size: f.size }).then(function (res) {
+        api("POST", base + "/builds", { platform: platform.value, size: f.size, launchArgs: buildArgs.value.trim() || null }).then(function (res) {
           if (res.status !== 201) { done(errText(res, "Could not start the upload")); return; }
           var url = base + "/builds/" + res.data.buildId;
           var chain = Promise.resolve();
@@ -1067,7 +1072,7 @@
           }
           chain.then(function () { return api("POST", url + "/complete"); }).then(function (r) {
             if (r.status !== 200) { done(errText(r, "Could not finish the upload")); return; }
-            toast("Build uploaded"); form.reset(); done();
+            toast("Build uploaded"); form.reset(); buildArgsTyped = false; done();
           }, function (err) { done(err.message); });
         });
       });
@@ -1082,6 +1087,20 @@
         });
       }
 
+      function buildRow(b, inherited) {
+        var args = h("input", { type: "text", maxlength: "1000", spellcheck: "false", value: b.launchArgs || "", placeholder: inherited || "none", "aria-label": "Additional launch parameters of the " + b.platform + " build uploaded " + when(b.createdAt) });
+        args.value = b.launchArgs || "";
+        args.addEventListener("change", function () {
+          api("PATCH", base + "/builds/" + encodeURIComponent(b.id), { launchArgs: args.value.trim() || null }).then(function (res) {
+            if (res.status === 200) { toast("Saved"); showMsg(msg, ""); args.blur(); load(); } else showMsg(msg, errText(res, "Could not save"));
+          });
+        });
+        return h("div", null,
+          h("div", { "class": "u-top" }, h("span", { text: b.platform + ", " + bytes(b.size) + ", " + when(b.createdAt) + (b.status === "ready" ? "" : " (unfinished)") }),
+            iconBtn("trash", "Delete build", { cls: "danger", onclick: function () { removeBuild(b); } })),
+          h("div", { "class": "fld" }, h("label", { text: "Additional launch parameters of this build" }), args));
+      }
+
       function load() {
         return api("GET", base + "/hosting").then(function (res) {
           if (res.status !== 200) { showMsg(msg, errText(res, "Could not load hosting")); return; }
@@ -1093,12 +1112,17 @@
           info.textContent = !d.managedAllowed ? "Managed servers need the operator's permission for this game. Ask them to enable it."
             : !d.managedAvailable ? "This backend has no runner key set, so managed servers are off."
               : d.runnerOnline ? "A server runner is online for this game." : "No server runner is online for this game yet (upload a build for its platform).";
-          clear(builds);
-          if (!d.builds.length) builds.appendChild(h("p", { "class": "muted small", text: "No build uploaded." }));
-          d.builds.forEach(function (b) {
-            builds.appendChild(h("div", { "class": "u-top" }, h("span", { text: b.platform + ", " + bytes(b.size) + ", " + when(b.createdAt) + (b.status === "ready" ? "" : " (unfinished)") }),
-              iconBtn("trash", "Delete build", { cls: "danger", onclick: function () { removeBuild(b); } })));
-          });
+          var inherited = d.launchArgs || d.backendLaunchArgs;
+          auto.textContent = d.automaticArgs.join("\n");
+          buildArgs.placeholder = inherited || "none";
+          // A new upload starts from what the newest build used, until the developer types something else.
+          if (!buildArgsTyped) buildArgs.value = (d.builds[0] && d.builds[0].launchArgs) || "";
+          // The page refreshes itself: never replace a field someone is typing in.
+          if (!builds.contains(document.activeElement)) {
+            clear(builds);
+            if (!d.builds.length) builds.appendChild(h("p", { "class": "muted small", text: "No build uploaded." }));
+            d.builds.forEach(function (b) { builds.appendChild(buildRow(b, inherited)); });
+          }
           if (!platformPicked && d.runnerPlatforms.length) platform.value = d.runnerPlatforms[0];
           if (document.activeElement !== idle) idle.value = d.idleSeconds === null ? "" : d.idleSeconds;
           idle.placeholder = String(d.defaultIdleSeconds);
@@ -1111,9 +1135,11 @@
       return [bar, msg,
         h("div", { "class": "card" }, h("h3", null, icon("server"), "Server mode"), h("div", { "class": "fld" }, h("label", { "for": "host-mode", text: "How this game gets servers" }), mode), info,
           h("div", { "class": "fld" }, h("label", { "for": "host-idle", text: "Close a player's server after it has been empty for (seconds)" }), idle),
-          h("div", { "class": "fld" }, h("label", { "for": "host-args", text: "Default launch parameters (every server of this game, also those players create)" }), launch)),
+          h("div", { "class": "fld" }, h("label", { "for": "host-args", text: "Default launch parameters (used when the newest build has none of its own)" }), launch)),
         h("div", { "class": "card" }, h("h3", null, icon("plus"), "Server build"),
-          h("p", { "class": "muted small", text: "Zip the packaged server folder (or tar -czf server.tar.gz -C <folder> .). The runner runs it, not the backend: a Docker runner needs a Linux server build, a runner on a Windows PC needs a Windows one." }), form, progress, builds),
+          h("p", { "class": "muted small", text: "Zip the packaged server folder (or tar -czf server.tar.gz -C <folder> .). The runner runs it, not the backend: a Docker runner needs a Linux server build, a runner on a Windows PC needs a Windows one." }),
+          h("p", { "class": "muted small", text: "The runner sets these on every server. They cannot be changed; the server key is passed to the server privately, one per room." }), auto,
+          form, progress, builds),
         h("div", { "class": "card" }, h("h3", null, icon("game"), "Game servers"), rooms.el)];
     }
 
