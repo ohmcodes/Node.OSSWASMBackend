@@ -1,5 +1,10 @@
 All notable changes to this website. Format: newest first. The backend, plugin and sample changelogs are pulled in by `npm run site:sync`.
 
+## Unreleased
+
+- Contact us, Terms of service and Privacy policy pages (`content/pages/`), linked in the footer and on the portal sign-up form.
+- Discord link (header and footer) and a **Send feedback** link that opens a prefilled GitHub issue.
+
 ## 0.2.0 - 2026-12-04
 
 - The website moved into the backend repo (`website/`) and is served by the backend at `/` (`LANDING_ENABLED`). Its own server, Dockerfile, compose file and Pages workflow are gone.

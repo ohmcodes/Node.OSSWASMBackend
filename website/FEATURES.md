@@ -4,7 +4,8 @@ What this site does, and the project features it showcases (kept in step with `c
 
 ## Website
 
-- Pages: home, features, downloads, tutorials (one page per guide), changelog, contribute, 404.
+- Pages: home, features, downloads, tutorials (one page per guide), changelog, contribute, contact, terms, privacy, 404.
+- Discord link and a feedback link that opens a prefilled GitHub issue.
 - Theme: light and dark mode (follows the system until you choose), accent dropdown, saved in the browser.
 - Content-driven: edit `content/*.json` and markdown, rebuild, done.
 - Media: screenshots with lightbox, local video, privacy-friendly embeds.

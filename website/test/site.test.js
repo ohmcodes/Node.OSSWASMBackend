@@ -14,7 +14,7 @@ execFileSync(process.execPath, [fileURLToPath(new URL('../functions/build.js', i
 const read = (f) => readFileSync(join(DIST, f), 'utf8');
 
 test('all main pages are built', () => {
-  for (const f of ['index.html', 'features/index.html', 'downloads/index.html', 'tutorials/index.html', 'changelog/index.html', 'contribute/index.html', '404.html', 'css/site.css', 'js/site.js', 'js/theme.js']) {
+  for (const f of ['index.html', 'features/index.html', 'downloads/index.html', 'tutorials/index.html', 'changelog/index.html', 'contribute/index.html', 'contact/index.html', 'terms/index.html', 'privacy/index.html', '404.html', 'css/site.css', 'js/site.js', 'js/theme.js']) {
     assert.ok(existsSync(join(DIST, f)), `${f} missing`);
   }
 });
@@ -77,4 +77,11 @@ test('no external fonts, scripts or CDNs in built pages', () => {
     assert.ok(!/<script[^>]+src="https?:/.test(text), `${f} loads an external script`);
     assert.ok(!/fonts\.googleapis|cdn\.|unpkg|jsdelivr/.test(text), `${f} uses a CDN or web font`);
   }
+});
+
+test('footer links contact, terms, privacy, Discord and feedback', () => {
+  const html = read('index.html');
+  for (const href of ['/contact/', '/terms/', '/privacy/', 'https://discord.gg/EPaVUcANm2']) assert.ok(html.includes(`href="${href}"`), href);
+  assert.match(html, /href="https:\/\/github\.com\/ohmcodes\/Node\.OSSWASMBackend\/issues\/new\?template=feedback\.md"/);
+  assert.ok(existsSync(join(DIST, '..', '..', '.github', 'ISSUE_TEMPLATE', 'feedback.md')), 'issue template');
 });

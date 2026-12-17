@@ -7,6 +7,8 @@
 ## Unreleased
 
 ### Added
+- **Website**: Contact us, Terms of service and Privacy policy pages, a Discord link, and a **Send feedback** link that
+  opens a GitHub issue from the template in `.github/ISSUE_TEMPLATE/`.
 - **Public leaderboard page** at `/leaderboards/<gameId>`: boards, name search, a player's own rank (`?player=`). Hosted
   mode: the developer switches it on in the portal (Overview).
 - **Server log: Download and Clear** in the log window (dashboard and portal). `DELETE {base}/rooms/:roomId/log`.

@@ -421,6 +421,9 @@
       h("div", { "class": "mark", "aria-hidden": "true" }),
       h("h1", { text: "Create a developer account" }),
       email.wrap, pw.wrap, name.wrap, msg, submit,
+      h("p", { "class": "alt" }, "By creating an account you agree to the ",
+        h("a", { href: "/terms/", target: "_blank", rel: "noopener", text: "terms of service" }), " and ",
+        h("a", { href: "/privacy/", target: "_blank", rel: "noopener", text: "privacy policy" }), "."),
       h("p", { "class": "alt" }, "Have an account? ", h("a", { href: "#/login", text: "Log in" })));
     form.addEventListener("submit", function (e) {
       e.preventDefault();

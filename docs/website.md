@@ -39,6 +39,9 @@ page switched on, the portal page itself explains that developer accounts are no
 
 To look at it: `npm run site:build`, then `LANDING_ENABLED=true npm run dev` (PowerShell: `$env:LANDING_ENABLED='true'; npm run dev`) and open `http://localhost:3000/`.
 
+Contact, terms and privacy text is in `website/content/pages/`; keep the privacy policy true when stored data changes.
+Discord and feedback links are `discord` and `feedback` in `site.json`; the issue template is `.github/ISSUE_TEMPLATE/feedback.md`.
+
 Edit text and data in `website/content/` (`site.json`, `features.json`, `downloads.json`, `media.json`, tutorials and
 changelog markdown); the full editing guide is `website/docs/USER_GUIDE.md`, the design reasoning `website/docs/DEV_GUIDE.md`,
 the status `website/docs/HANDOFF.md`. Feature status is `verified` only when it was run end to end, otherwise `built` or `planned`.
